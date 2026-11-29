@@ -1,0 +1,130 @@
+.project-dialog {
+  --dialog-surface: var(--color-panel);
+  --dialog-field: var(--color-canvas);
+  --dialog-border: var(--color-line-strong);
+  --dialog-ink: var(--color-ink);
+  --dialog-muted: var(--color-muted);
+  --dialog-accent: var(--color-accent);
+  --dialog-error: #fda4af;
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(28rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  border: 1px solid var(--dialog-border);
+  border-radius: 0.875rem;
+  background: var(--dialog-surface);
+  color: var(--dialog-ink);
+  box-shadow: 0 20px 65px #0005;
+  padding: 1.25rem;
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 150ms, transform 150ms, display 150ms allow-discrete, overlay 150ms allow-discrete;
+}
+
+.project-dialog[open] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@starting-style {
+  .project-dialog[open] {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.project-dialog::backdrop {
+  background: #090b1680;
+}
+
+:root[data-theme="light"] .project-dialog {
+  --dialog-surface: #fff;
+  --dialog-field: #f7f8fb;
+  --dialog-border: #c9cddd;
+  --dialog-ink: #18181b;
+  --dialog-muted: #46495b;
+  --dialog-accent: #4338ca;
+  --dialog-error: #b91c1c;
+}
+
+.project-dialog-icon {
+  color: var(--dialog-accent);
+  background: color-mix(in srgb, var(--dialog-accent) 13%, var(--dialog-surface));
+}
+
+.project-dialog-muted,
+.project-dialog-close {
+  color: var(--dialog-muted);
+}
+
+.project-dialog-error {
+  color: var(--dialog-error);
+}
+
+.project-dialog-field {
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--dialog-border);
+  border-radius: 0.5rem;
+  background: var(--dialog-field);
+  color: inherit;
+}
+
+.project-dialog-field::placeholder {
+  color: var(--dialog-muted);
+}
+
+.project-dialog-field[aria-invalid="true"] {
+  border-color: var(--dialog-error);
+}
+
+.project-dialog :focus-visible {
+  outline: 2px solid var(--dialog-accent);
+  outline-offset: 2px;
+}
+
+.project-dialog-create,
+.project-dialog-delete,
+.project-dialog-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.875rem;
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.project-dialog-cancel {
+  border: 1px solid var(--dialog-border);
+}
+
+.project-dialog-create {
+  background: #4f46e5;
+  color: white;
+}
+
+.project-dialog-create:enabled:hover {
+  background: #4338ca;
+}
+
+.project-dialog :disabled {
+  opacity: 0.55;
+}
+
+.project-dialog-danger-icon {
+  color: var(--dialog-error);
+  background: color-mix(in srgb, var(--dialog-error) 13%, var(--dialog-surface));
+}
+
+.project-dialog-delete {
+  background: #be123c;
+  color: white;
+}
+
+.project-dialog-delete:enabled:hover {
+  background: #9f1239;
+}

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none">
+  <style>@media (prefers-color-scheme: light) { .navik-foreground { fill: #18181B; } }</style>
+  <path d="M14 61 L43 30 L43 88 L14 61Z" fill="#6366F1"/>
+  <path d="M106 59 L77 90 L77 32 L106 59Z" fill="#A5B4FC"/>
+  <path d="M43 30 L77 66 L77 90 L43 54Z" class="navik-foreground" fill="#FFFFFF"/>
+</svg>
