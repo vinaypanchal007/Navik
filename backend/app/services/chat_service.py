@@ -62,6 +62,7 @@ async def prepare_context(
     user_id: ObjectId | None = None,
     grounding: WorkspaceGrounding | None = None,
     project_memory: list[str] | None = None,
+    project_instructions: str | None = None,
 ) -> tuple[list[dict[str, str]], int]:
     return await build_context(
         database=database,
@@ -78,6 +79,7 @@ async def prepare_context(
         user_id=user_id,
         grounding=grounding,
         project_memory=project_memory,
+        project_instructions=project_instructions,
     )
 
 

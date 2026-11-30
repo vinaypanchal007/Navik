@@ -7,6 +7,7 @@ from pathlib import Path
 
 from starlette.concurrency import run_in_threadpool
 
+from app.services.project_instructions import ROOT_INSTRUCTIONS_FILE
 from app.services.workspace_retrieval import REQUEST_SECONDS, IndexWorkspace, retrieve_workspace
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,12 @@ GROUNDING_INSTRUCTIONS = (
     "If the saved code does not support a project-specific answer, say so. "
     "Continue ordinary conversation when no project evidence is needed."
 )
+
+
+class GroundingWorkspace(IndexWorkspace):
+    @staticmethod
+    def excluded(relative: str) -> bool:
+        return relative.casefold() == ROOT_INSTRUCTIONS_FILE.casefold() or IndexWorkspace.excluded(relative)
 
 
 @dataclass
@@ -109,7 +116,7 @@ async def load_grounding(root: Path, owner: str, project: str, query: str, file_
     try:
         async with asyncio.timeout(REQUEST_SECONDS):
             result = await run_in_threadpool(
-                retrieve_workspace, IndexWorkspace(root, owner, project), query[:512], MAX_SOURCES, file_limit,
+                retrieve_workspace, GroundingWorkspace(root, owner, project), query[:512], MAX_SOURCES, file_limit,
             )
         grounding.snippets = result["results"]
     except Exception as error:

@@ -34,6 +34,7 @@ from app.services.agent_service import (
 from app.services.chat_service import prepare_context
 from app.services.context_service import ContextLengthError
 from app.services.conversation_service import require_conversation
+from app.services.project_instructions import load_project_instructions
 from app.services.workspace_grounding import WorkspaceGrounding, load_grounding
 from app.tools import create_default_registry
 from app.tools.executor import ToolExecutor
@@ -164,6 +165,7 @@ async def stream_agent(
             project_id = payload.project_id
             validation = None
             project_memory = None
+            project_instructions = None
             bound_project_id = conversation_project_id
             try:
                 workspace = None
@@ -182,6 +184,10 @@ async def stream_agent(
                             workspace = WorkspaceService(settings, identifier, str(current.id), str(project["id"]))
                 if workspace is not None:
                     if bound_project_id and str(bound_project_id) == project_id:
+                        project_instructions = await load_project_instructions(
+                            workspace.root, str(current.id), project_id,
+                            settings.workspace_max_file_size_bytes,
+                        )
                         entries = await ProjectMemoryRepository(
                             database, parse_object_id(project_id, "project_id"), current.id,
                         ).list()
@@ -200,6 +206,7 @@ async def stream_agent(
                     user_id=current.id,
                     grounding=grounding,
                     project_memory=project_memory,
+                    project_instructions=project_instructions,
                 )
                 if workspace is not None and payload.active_file:
                     messages[-1]["content"] = (

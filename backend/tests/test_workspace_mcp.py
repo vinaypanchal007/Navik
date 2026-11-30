@@ -152,7 +152,9 @@ class ScriptedProvider:
         assert TOOL_NAME in names
         result = next((message for message in messages if message["role"] == "tool"), None)
         if result is None:
-            assert any(message["content"] == PROMPT for message in messages if message["role"] == "user")
+            request = messages[-1]
+            assert request["role"] == "user"
+            assert request["content"].rsplit("Current user request:\n", 1)[-1] == PROMPT
             return LLMAgentResponse("", (LLMToolCall("mcp", TOOL_NAME, "{}"),), "tool_calls")
         paths = json.loads(result["content"])["result"]["paths"]
         return LLMAgentResponse(", ".join(paths), (), "stop")
