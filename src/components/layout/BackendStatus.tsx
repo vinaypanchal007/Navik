@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { CircleCheck, CircleX, LoaderCircle } from 'lucide-react'
+import { Database, Server } from 'lucide-react'
 import { fetchDatabaseHealth, fetchHealth } from '../../lib/api.ts'
 
 type ConnectionState = 'checking' | 'connected' | 'disconnected'
@@ -51,39 +51,33 @@ export function BackendStatus() {
   const presentation = {
     checking: {
       label: 'Checking',
-      Icon: LoaderCircle,
       className: 'text-faint',
     },
     connected: {
       label: 'Connected',
-      Icon: CircleCheck,
       className: 'text-emerald-400',
     },
     disconnected: {
       label: 'Disconnected',
-      Icon: CircleX,
       className: 'text-rose-400',
     },
   }
   const backend = presentation[connection.backend]
   const database = presentation[connection.database]
-  const BackendIcon = backend.Icon
-  const DatabaseIcon = database.Icon
 
   return (
     <div
-      className="hidden shrink-0 items-center gap-3 text-[11px] sm:inline-flex"
+      className="inline-flex shrink-0 items-center gap-2"
       role="status"
       aria-live="polite"
-      title={`Backend ${backend.label}; database ${database.label}`}
     >
-      <span className={`inline-flex items-center gap-1.5 ${backend.className}`}>
-        <BackendIcon className={`size-3.5 ${connection.backend === 'checking' ? 'animate-spin' : ''}`} aria-hidden="true" />
-        Backend {backend.label}
+      <span className={backend.className} title={`Backend ${backend.label.toLowerCase()}`}>
+        <Server className="size-4" aria-hidden="true" />
+        <span className="sr-only">Backend {backend.label}</span>
       </span>
-      <span className={`inline-flex items-center gap-1.5 ${database.className}`}>
-        <DatabaseIcon className={`size-3.5 ${connection.database === 'checking' ? 'animate-spin' : ''}`} aria-hidden="true" />
-        Database {database.label}
+      <span className={database.className} title={`Database ${database.label.toLowerCase()}`}>
+        <Database className="size-4" aria-hidden="true" />
+        <span className="sr-only">Database {database.label}</span>
       </span>
     </div>
   )

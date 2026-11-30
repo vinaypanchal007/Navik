@@ -62,7 +62,6 @@ export function ProjectMemoryPanel({ projectId }: { projectId: string }) {
 
   return (
     <section className="space-y-3 p-3 text-sm">
-      <h2 className="font-medium">Project Memory</h2>
       <p className="text-xs text-muted">Saved decisions and preferences for chats in this project.</p>
       {error && <p role="alert" className="break-words text-xs text-rose-400">{error}</p>}
       {entries === null ? (

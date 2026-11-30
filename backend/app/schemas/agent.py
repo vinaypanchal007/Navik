@@ -15,6 +15,7 @@ class AgentRequest(APIModel):
     request_id: UUID
     attachments: list[str] = Field(default_factory=list, max_length=20)
     project_id: str | None = Field(default=None, min_length=24, max_length=24)
+    active_file: str | None = Field(default=None, max_length=512)
 
 
 class AgentRunResponse(APIModel):

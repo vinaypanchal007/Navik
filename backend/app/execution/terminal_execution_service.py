@@ -74,10 +74,12 @@ def _sanitize_output(value: str) -> str:
     return "".join(char for char in value if char in _SAFE_OUTPUT_CONTROLS or ord(char) >= 32)
 
 
-def _execution_digest(payload: TerminalExecutionRequest, entry_file: str | None = None) -> str:
+def _execution_digest(payload: TerminalExecutionRequest, entry_file: str | None = None, interactive: bool = False) -> str:
     value = payload.model_dump(mode="json", exclude={"client_request_id"})
     if entry_file:
         value["entry_file"] = entry_file
+    if interactive:
+        value["interactive"] = True
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -156,6 +158,9 @@ class ExecutionContext:
     sandbox_cleanup_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     cancel_requested: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[None] | None = None
+    python_pty: tuple[str, str] | None = None
+    input_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    input_bytes: int = 0
 
 
 @dataclass
@@ -204,6 +209,7 @@ class TerminalExecutionService:
             raise HTTPException(422, str(error)) from error
         result, _ = await self.create_execution(
             user_id, session_id, project_id, command, entry_file=payload.path, followup=followup,
+            interactive=payload.interactive and profile.id == "python",
         )
         return result
 
@@ -241,6 +247,7 @@ class TerminalExecutionService:
         retain_created_sandbox: bool = False,
         entry_file: str | None = None,
         followup: str | None = None,
+        interactive: bool = False,
     ) -> tuple[dict[str, Any], bool]:
         if not self.settings.terminal_enabled:
             raise HTTPException(status_code=503, detail="Terminal execution is disabled.")
@@ -283,7 +290,7 @@ class TerminalExecutionService:
         working_directory = _workspace_directory(payload.working_directory)
 
         request_id = str(payload.client_request_id)
-        digest = _execution_digest(payload, entry_file)
+        digest = _execution_digest(payload, entry_file, interactive)
         existing = await self.repository.find_by_request_id(user_id, project_oid, request_id)
         if existing is not None:
             if existing["request_digest"] != digest:
@@ -301,6 +308,7 @@ class TerminalExecutionService:
             "executable": payload.executable,
             "arguments": _sanitize_arguments(payload.arguments),
             "working_directory": working_directory,
+            "interactive": interactive,
             "timeout_seconds": timeout,
             "sandbox_id": None if entry_file else payload.sandbox_id,
             "status": "pending",
@@ -363,7 +371,7 @@ class TerminalExecutionService:
         )
         self._contexts[execution_id] = context
         context.task = asyncio.create_task(
-            self._run(execution_id, user_id, project, payload, working_directory, context),
+            self._run(execution_id, user_id, project, payload, working_directory, context, interactive),
             name=f"terminal-execution-{execution_id}",
         )
         return self._public(record), True
@@ -374,6 +382,25 @@ class TerminalExecutionService:
         if record is None:
             raise HTTPException(status_code=404, detail="Terminal execution not found.")
         return self._public(record)
+
+    async def write_input(self, user_id: ObjectId, session_id: str, project_id: str, execution_id: str, line: str) -> None:
+        record = await self._owned_execution(user_id, project_id, execution_id)
+        context = self._contexts.get(execution_id)
+        if record["session_id"] != session_id:
+            raise HTTPException(404, "Terminal execution not found.")
+        if record["status"] != "running" or context is None:
+            raise HTTPException(409, "This run is no longer accepting input.")
+        size = len(line.encode("utf-8")) + 1
+        async with context.input_lock:
+            if context.python_pty is None or context.cancel_requested.is_set():
+                raise HTTPException(409, "The program is not ready for input.")
+            if context.input_bytes + size > 65_536:
+                raise HTTPException(413, "This run reached its input limit.")
+            try:
+                await asyncio.wait_for(self.docker.write_debug_pty(*context.python_pty, line + "\n"), 3)
+            except (DockerBackendError, TimeoutError) as error:
+                raise HTTPException(409, "The program could not accept input.") from error
+            context.input_bytes += size
 
     async def list_executions(
         self, user_id: ObjectId, project_id: str, limit: int, before: str | None
@@ -621,6 +648,7 @@ class TerminalExecutionService:
         payload: TerminalExecutionRequest,
         working_directory: str,
         context: ExecutionContext,
+        interactive: bool = False,
     ) -> None:
         now = datetime.now(timezone.utc)
         record = await self.repository.update(
@@ -760,25 +788,33 @@ class TerminalExecutionService:
                     remaining = deadline - asyncio.get_running_loop().time()
                     if remaining <= 0:
                         raise TimeoutError
-                    exec_id = await asyncio.wait_for(
-                        self.docker.create_exec(
-                            sandbox_record["container_id"],
+                    container_id = sandbox_record["container_id"]
+                    if interactive:
+                        directory = f"/tmp/navik-terminal-{execution_id}"
+                        start = self.docker.start_python_pty(
+                            container_id, directory, arguments, self.settings.terminal_max_output_bytes + 1,
+                        )
+                    else:
+                        start = self.docker.create_exec(
+                            container_id,
                             runtime_id=payload.runtime_id,
                             executable=executable,
                             arguments=arguments,
                             working_directory=working_directory,
-                        ),
-                        timeout=remaining,
-                    )
+                        )
+                    exec_id = await asyncio.wait_for(start, timeout=remaining)
+                    if interactive:
+                        context.python_pty = (container_id, directory)
                     process_started = True
                     output_task = asyncio.create_task(
                         self._collect_output(
-                            exec_id, context, stdout, stderr, self.settings.terminal_max_output_bytes, capture,
+                            exec_id, context, stdout, stderr, self.settings.terminal_max_output_bytes, capture, context.python_pty,
                         )
                     )
                     monitor_task = asyncio.create_task(self.docker.wait_exec(exec_id))
                     remaining = max(0, deadline - asyncio.get_running_loop().time())
                     exit_code = await asyncio.wait_for(asyncio.shield(monitor_task), timeout=remaining)
+                    context.python_pty = None
                     await self.docker.cleanup_exec_processes(sandbox_record["container_id"])
                     await asyncio.wait_for(asyncio.shield(output_task), timeout=10)
                     truncated = capture.truncated
@@ -967,13 +1003,15 @@ class TerminalExecutionService:
         stderr: bytearray,
         max_bytes: int,
         capture: OutputCapture,
+        pty: tuple[str, str] | None = None,
     ) -> tuple[int | None, bool]:
         total_bytes = len(stdout) + len(stderr)
         truncated = False
         decoder_out = codecs.getincrementaldecoder("utf-8")("replace")
         decoder_err = codecs.getincrementaldecoder("utf-8")("replace")
         exit_code: int | None = None
-        async for stdout_chunk, stderr_chunk in self.docker.stream_exec(exec_id):
+        stream_output = self.docker.stream_python_pty(*pty, exec_id) if pty else self.docker.stream_exec(exec_id)
+        async for stdout_chunk, stderr_chunk in stream_output:
             if isinstance(stdout_chunk, str) and stdout_chunk == "exit":
                 exit_code = stderr_chunk
                 continue
@@ -1148,6 +1186,7 @@ class TerminalExecutionService:
             "executable": record["executable"],
             "arguments": record["arguments"],
             "working_directory": record["working_directory"],
+            "interactive": record.get("interactive", False),
             "sandbox_id": record.get("sandbox_id"),
             "status": record["status"],
             "exit_code": record.get("exit_code"),

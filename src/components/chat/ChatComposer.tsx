@@ -1,15 +1,9 @@
 import { useRef } from 'react'
 import { LoaderCircle, Paperclip, SendHorizontal, Square, X } from 'lucide-react'
-import { useMediaQuery } from '../../hooks/useMediaQuery.ts'
-import { cn } from '../../lib/cn.ts'
 import { useAppStore } from '../../store/useAppStore.ts'
 import { ModelMenu } from './ModelMenu.tsx'
 
-interface ChatComposerProps {
-  variant?: 'hero' | 'dock'
-}
-
-export function ChatComposer({ variant = 'dock' }: ChatComposerProps) {
+export function ChatComposer() {
   const draft = useAppStore((state) => state.draft)
   const setDraft = useAppStore((state) => state.setDraft)
   const attachments = useAppStore((state) => state.attachments)
@@ -23,7 +17,6 @@ export function ChatComposer({ variant = 'dock' }: ChatComposerProps) {
   const isLoading = useAppStore((state) => state.isLoading)
   const enterToSend = useAppStore((state) => state.enterToSend)
   const fileRef = useRef<HTMLInputElement>(null)
-  const compact = useMediaQuery('(max-width: 1023px)')
   const canSend = draft.trim().length > 0 && !isSending && !isLoading
 
   const submit = async () => {
@@ -74,13 +67,9 @@ export function ChatComposer({ variant = 'dock' }: ChatComposerProps) {
               void submit()
             }
           }}
-          rows={variant === 'hero' ? 3 : 2}
+          rows={2}
           placeholder="Ask Navik anything"
-          autoFocus={variant === 'hero' && !compact}
-          className={cn(
-            'w-full resize-none bg-transparent px-3 pt-3 text-sm text-ink outline-none placeholder:text-faint',
-            variant === 'hero' ? 'min-h-24' : 'min-h-14',
-          )}
+          className="min-h-14 w-full resize-none bg-transparent px-3 pt-3 text-sm text-ink outline-none! placeholder:text-faint"
         />
       </label>
 
@@ -106,9 +95,6 @@ export function ChatComposer({ variant = 'dock' }: ChatComposerProps) {
           <Paperclip className="size-4" />
         </button>
         <ModelMenu />
-        <span className="ml-auto hidden text-[11px] text-faint sm:inline">
-          {enterToSend ? 'Enter to send' : 'Ctrl+Enter to send'}
-        </span>
         <button
           type={isSending && generationConversationId === activeConversationId ? 'button' : 'submit'}
           onClick={
@@ -119,7 +105,7 @@ export function ChatComposer({ variant = 'dock' }: ChatComposerProps) {
           disabled={
             isSending && generationConversationId === activeConversationId ? false : !canSend
           }
-          className="inline-flex size-8 items-center justify-center rounded-full bg-accent-strong text-white transition-opacity enabled:hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+          className="ml-auto inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-accent-strong text-white transition-opacity enabled:hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
           aria-label={
             isSending && generationConversationId === activeConversationId
               ? 'Stop generation'

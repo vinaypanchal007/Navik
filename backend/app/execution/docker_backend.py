@@ -442,6 +442,27 @@ class DockerBackend:
         await self.start_exec_detached(execution)
         return execution
 
+    async def start_python_pty(self, container_id: str, directory: str, arguments: list[str], limit: int) -> str:
+        execution = await self.create_exec(
+            container_id, runtime_id="python", executable="python", working_directory="/workspace",
+            arguments=["-I", "-c", _PTY_WORKER, directory, "", str(limit), *arguments],
+        )
+        await self.start_exec_detached(execution)
+        return execution
+
+    async def stream_python_pty(self, container_id: str, directory: str, exec_id: str):
+        offset = 0
+        while True:
+            exit_code = await self.exec_exit_code(exec_id)
+            chunk = await self.read_debug_pty(container_id, directory, offset)
+            if chunk:
+                offset += len(chunk)
+                yield chunk, None
+            if exit_code is not None and len(chunk) < 32768:
+                return
+            if not chunk:
+                await asyncio.sleep(0.15)
+
     async def read_debug_pty(self, container_id: str, directory: str, offset: int) -> bytes:
         return await self._debug_pty_request(container_id, _PTY_READ, directory, str(offset))
 

@@ -100,16 +100,12 @@
 .feature-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 1.85rem; column-gap: 1.65rem; }
 .feature-grid article { border-top: 1px solid var(--land-line); padding: 1.05rem 0 1.6rem; }
 .feature-grid svg { color: var(--land-accent); margin-bottom: 0.65rem; }
-.feature-grid p, .workflow li p, .about-copy p, .landing-roadmap p, .landing-final p { color: var(--land-muted); }
+.feature-grid p, .workflow li p, .about-copy p, .landing-final p { color: var(--land-muted); }
 .workflow ol { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.2rem; margin-top: 1.85rem; }
 .workflow li { border-top: 1px solid var(--land-line); padding-top: 0.85rem; }
 .workflow-number { color: var(--land-accent); display: inline-grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; border: 1px solid var(--land-line); margin-bottom: 0.75rem; font-size: 0.875rem; }
 .landing-about { border-top: 1px solid var(--land-line); padding-top: 2rem; display: grid; grid-template-columns: 1fr 1fr; gap: min(7vw, 5rem); }
 .about-copy p + p { margin-top: 0.75rem; }
-.landing-roadmap { margin-top: 3rem; border-top: 1px solid var(--land-line); border-bottom: 1px solid var(--land-line); padding-block: 1.5rem; display: grid; grid-template-columns: minmax(12rem, 1fr) 2fr; align-items: start; gap: 1rem; }
-.landing-roadmap h2 { font-size: 1.25rem; letter-spacing: -0.025em; }
-.landing-roadmap ul { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-.landing-roadmap li { color: var(--land-muted); border: 1px solid var(--land-line); border-radius: 0.35rem; padding: 0.3rem 0.5rem; font-size: 0.875rem; }
 .landing-final { margin-top: 4.5rem; padding: 2.6rem 1rem; background: var(--land-raised); text-align: center; border: 1px solid var(--land-line); border-radius: 0.8rem; }
 .landing-final > :first-child { margin: 0 auto 0.6rem; }
 .landing-final p { margin: 0.8rem auto 1.25rem; }
@@ -177,7 +173,7 @@ html:has(.launch-intro) { overflow: hidden; }
   .demo-explorer { display: none; }
   .demo-chat { border-left: 0; border-top: 1px solid var(--land-line); }
   .demo-question { margin: 0.5rem 0; }
-  .landing-about, .landing-roadmap { grid-template-columns: 1fr; }
+  .landing-about { grid-template-columns: 1fr; }
   .workflow ol { grid-template-columns: 1fr; }
 }
 @media (max-width: 32rem) {

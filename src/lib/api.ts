@@ -505,6 +505,10 @@ export async function listModels(): Promise<{ models: ModelOption[]; defaultMode
   }
 }
 
+export function requestInlineCompletion(values: { language: string; before: string; after: string; selected_model: string }, signal: AbortSignal) {
+  return request<{ completion: string }>('/api/chat/inline-completion', { method: 'POST', body: JSON.stringify(values), signal })
+}
+
 export async function streamChat(
   values: {
     conversationId: string
@@ -600,6 +604,8 @@ function parseSseBlock(block: string): ChatStreamEvent | null {
 export async function streamAgent(
   values: {
     conversationId: string
+    projectId?: string
+    activeFile?: string
     message: string
     selectedModel: ModelId
     requestId: string
@@ -619,6 +625,8 @@ export async function streamAgent(
     },
     body: JSON.stringify({
       conversation_id: values.conversationId,
+      project_id: values.projectId,
+      active_file: values.activeFile,
       message: values.message,
       selected_model: values.selectedModel,
       request_id: values.requestId,
@@ -664,8 +672,10 @@ export async function cancelAgent(runId: string): Promise<void> {
   await request<void>(`/api/agent/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' })
 }
 
-export async function approveAgentEdit(approvalId: string): Promise<unknown> {
-  return request(`/api/projects/approvals/${encodeURIComponent(approvalId)}/approve`, { method: 'POST' })
+export async function approveAgentEdit(approvalId: string) {
+  return request<{ file?: { content_hash: string }; deleted?: { path: string; directory: boolean } }>(
+    `/api/projects/approvals/${encodeURIComponent(approvalId)}/approve`, { method: 'POST' },
+  )
 }
 
 export async function rejectAgentEdit(approvalId: string): Promise<unknown> {
@@ -724,6 +734,20 @@ export async function createWorkspaceFile(projectId: string, path: string, conte
   return request(`/api/projects/${encodeURIComponent(projectId)}/files/create`, {
     method: 'POST',
     body: JSON.stringify({ path, content }),
+  })
+}
+
+export function createWorkspaceDirectory(projectId: string, path: string): Promise<{ path: string; created: boolean }> {
+  return request(`/api/projects/${encodeURIComponent(projectId)}/directories`, {
+    method: 'POST',
+    body: JSON.stringify({ path }),
+  })
+}
+
+export function deleteWorkspaceEntry(projectId: string, path: string, kind: 'file' | 'folder'): Promise<void> {
+  const query = new URLSearchParams({ path, directory: String(kind === 'folder') })
+  return request(`/api/projects/${encodeURIComponent(projectId)}/files/content?${query}`, {
+    method: 'DELETE',
   })
 }
 
@@ -823,6 +847,7 @@ export interface TerminalExecution {
   executable: string
   arguments: string[]
   working_directory: string
+  interactive?: boolean
   status: string
   stdout: string
   stderr: string
@@ -837,6 +862,11 @@ export interface TerminalExecution {
 
 export function terminalExecutions(projectId: string) {
   return request<TerminalExecution[]>(`/api/projects/${encodeURIComponent(projectId)}/terminal/executions?limit=10`)
+}
+
+export function diagnoseTerminalExecution(projectId: string, executionId: string, modelId: string, signal: AbortSignal) {
+  const path = `/api/projects/${encodeURIComponent(projectId)}/terminal/executions/${encodeURIComponent(executionId)}/diagnosis`
+  return request<{ diagnosis: string }>(`${path}?model_id=${encodeURIComponent(modelId)}`, { method: 'POST', signal })
 }
 
 export interface TerminalProfile {
@@ -859,7 +889,7 @@ export function listTerminalProfiles() {
 export function runTerminalFile(projectId: string, profileId: string, path: string, sandboxId?: string) {
   return request<TerminalExecution>(`/api/projects/${encodeURIComponent(projectId)}/terminal/files/run`, {
     method: 'POST',
-    body: JSON.stringify({ client_request_id: crypto.randomUUID(), profile_id: profileId, path, sandbox_id: sandboxId }),
+    body: JSON.stringify({ client_request_id: crypto.randomUUID(), profile_id: profileId, path, sandbox_id: sandboxId, interactive: profileId === 'python' }),
   })
 }
 
@@ -882,6 +912,11 @@ export function startTerminalExecution(projectId: string, runtime: string, execu
 export function terminalExecution(projectId: string, id: string, cancel = false) {
   const path = `/api/projects/${encodeURIComponent(projectId)}/terminal/executions/${encodeURIComponent(id)}`
   return request<TerminalExecution>(cancel ? path + '/cancel' : path, cancel ? { method: 'POST' } : undefined)
+}
+
+export function sendTerminalInput(projectId: string, id: string, line: string) {
+  const path = `/api/projects/${encodeURIComponent(projectId)}/terminal/executions/${encodeURIComponent(id)}/input`
+  return request<void>(path, { method: 'POST', body: JSON.stringify({ line }) })
 }
 
 export interface DebugApproval {

@@ -94,6 +94,10 @@ def retrieve_workspace(workspace: IndexWorkspace, query: str, limit: int, file_s
     validation_deadline = started + REQUEST_SECONDS - 0.2
     file_size_limit = min(file_size_limit, MAX_TEXT_BYTES)
     query_terms = terms(query)
+    path_references = set(re.findall(
+        r"(?<![\w./-])[\w./-]+\.[\w-]+(?![\w./-])",
+        query.replace("\\", "/").casefold(),
+    ))
     if not query_terms:
         return {"results": [], "indexed_files": 0, "truncated": False}
 
@@ -139,15 +143,17 @@ def retrieve_workspace(workspace: IndexWorkspace, query: str, limit: int, file_s
     ranked = []
     for chunk in chunks:
         matched = query_terms & chunk.terms
-        if matched:
+        path = chunk.path.casefold()
+        priority = 2 if path in path_references else int(path.rsplit("/", 1)[-1] in path_references)
+        if matched or priority:
             score = sum(weights[word] for word in sorted(matched))
-            score += 0.25 * len(matched & path_terms[chunk.path])
-            ranked.append((-len(matched), -score, chunk.path, chunk.start_line, chunk))
-    ranked.sort(key=lambda item: item[:4])
+            score += 0.25 * len((query_terms if priority else matched) & path_terms[chunk.path])
+            ranked.append((-priority, -len(matched), -score, chunk.path, chunk.start_line, chunk))
+    ranked.sort(key=lambda item: item[:5])
 
     results: list[dict] = []
     checked: dict[str, bool] = {}
-    for _, _, path, _, chunk in ranked:
+    for _, _, _, path, _, chunk in ranked:
         if monotonic() >= validation_deadline:
             truncated = True
             break

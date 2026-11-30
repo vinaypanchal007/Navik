@@ -4,6 +4,7 @@ import hashlib
 import io
 import os
 import re
+import shutil
 import stat
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -102,6 +103,9 @@ class WorkspaceService:
     def resolve(self, relative: str) -> Path:
         self._reject_unsafe_path_text(relative)
         relative_path = Path(relative.replace("\\", "/"))
+        if relative_path.anchor:
+            raise WorkspaceSecurityError("Absolute paths are denied.")
+        self._reject_links(self.directory / relative_path)
         candidate = (self.directory / relative_path).resolve(strict=False)
         try:
             candidate.relative_to(self.directory)
@@ -314,6 +318,56 @@ class WorkspaceService:
             "path": path.relative_to(self.directory).as_posix(),
             "created": True,
         }
+
+    def delete_file(self, relative: str) -> None:
+        path = self.ensure_safe_file(relative)
+        if self.is_protected_relative(path.relative_to(self.directory).as_posix()):
+            raise WorkspaceSecurityError("Protected files and directories are denied.")
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise WorkspaceSecurityError("Only regular files can be deleted.")
+        path.unlink()
+
+    def deletion_snapshot(self, relative: str, directory: bool) -> tuple[str, list[str], int]:
+        path = self.resolve(relative) if directory else self.ensure_safe_file(relative)
+        digest = hashlib.sha256()
+        sample: list[str] = []
+        count = 0
+        pending = [(path, directory)]
+        while pending:
+            item, is_directory = pending.pop()
+            self._reject_links(item)
+            canonical = item.relative_to(self.directory).as_posix()
+            if item == self.directory or self.is_protected_relative(canonical):
+                raise WorkspaceSecurityError("The project root and protected workspace items cannot be deleted.")
+            info = item.lstat()
+            if not (stat.S_ISDIR(info.st_mode) if is_directory else stat.S_ISREG(info.st_mode)):
+                raise WorkspaceSecurityError("The item type does not match the deletion request.")
+            count += 1
+            if count > 5000:
+                raise WorkspaceSecurityError("This folder has too many entries for agent deletion.")
+            if len(sample) < 30:
+                sample.append(canonical + ("/" if is_directory else ""))
+            digest.update(repr((canonical, info.st_mode, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)).encode())
+            if is_directory:
+                pending.extend((child, stat.S_ISDIR(child.lstat().st_mode)) for child in sorted(item.iterdir(), reverse=True))
+        return digest.hexdigest(), sample, count
+
+    def delete_directory(self, relative: str) -> None:
+        path = self.resolve(relative)
+        canonical = path.relative_to(self.directory).as_posix()
+        if path == self.directory or self.is_protected_relative(canonical):
+            raise WorkspaceSecurityError("The project root and protected directories cannot be deleted.")
+        if not stat.S_ISDIR(path.lstat().st_mode):
+            raise WorkspaceSecurityError("The requested path is not a directory.")
+        pending = [path]
+        while pending:
+            for child in pending.pop().iterdir():
+                self._reject_links(child)
+                if self.is_protected_relative(child.relative_to(self.directory).as_posix()):
+                    raise WorkspaceSecurityError("The folder contains protected workspace items.")
+                if child.is_dir():
+                    pending.append(child)
+        shutil.rmtree(path)
 
     def ensure_project_size_after(self, additional_bytes: int = 0) -> None:
         total = sum(

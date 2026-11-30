@@ -25,6 +25,10 @@ class ReadFileArguments(BaseModel):
     end_line: int | None = Field(default=None, ge=1)
 
 
+class DeleteEntryArguments(RelativePathArguments):
+    directory: bool = Field(description="True to delete a folder and its contents, false to delete a file.")
+
+
 class WriteFileArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
     path: str = Field(min_length=1, max_length=1000)
@@ -102,6 +106,20 @@ def search_files(query: str, path: str = "", extensions: list[str] | None = None
     if workspace is None:
         raise ValueError("An active project workspace is required.")
     return {"items": workspace.search(query, path, extensions, max_results)}
+
+
+def delete_entry(path: str, directory: bool, workspace: WorkspaceService | None = None) -> dict:
+    if workspace is None:
+        raise ValueError("An active project workspace is required.")
+    expected_hash, entries, count = workspace.deletion_snapshot(path, directory)
+    return {
+        "status": "approval_required",
+        "operation": "delete_directory" if directory else "delete_file",
+        "path": entries[0].rstrip("/"),
+        "expected_content_hash": expected_hash,
+        "proposed_content": "",
+        "diff": "\n".join([*(f"- {entry}" for entry in entries), *([f"… and {count - len(entries)} more"] if count > len(entries) else [])]),
+    }
 
 
 def create_directory(path: str = "", workspace: WorkspaceService | None = None) -> dict:

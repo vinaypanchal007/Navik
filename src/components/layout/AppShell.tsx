@@ -1,16 +1,14 @@
 import { NavikLogo } from '../ui/NavikLogo.tsx'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useAppStore } from '../../store/useAppStore.ts'
 import { useMediaQuery } from '../../hooks/useMediaQuery.ts'
 import { ActivityPanel } from '../activity/ActivityPanel.tsx'
-import { ChatView } from '../chat/ChatView.tsx'
 import { Sidebar } from '../sidebar/Sidebar.tsx'
 import { WorkspaceView } from '../workspace/WorkspaceView.tsx'
 import { SettingsDialog } from './SettingsDialog.tsx'
 import { TopBar } from './TopBar.tsx'
 
 export function AppShell() {
-  const view = useAppStore((state) => state.view)
   const activityOpen = useAppStore((state) => state.activityOpen)
   const mobileNavOpen = useAppStore((state) => state.mobileNavOpen)
   const setMobileNavOpen = useAppStore((state) => state.setMobileNavOpen)
@@ -22,6 +20,7 @@ export function AppShell() {
   const retryInitialize = useAppStore((state) => state.retryInitialize)
   const clearError = useAppStore((state) => state.clearError)
   const compact = useMediaQuery('(max-width: 1023px)')
+  const [activityWidth, setActivityWidth] = useState(380)
 
   useEffect(() => {
     void initialize()
@@ -45,7 +44,7 @@ export function AppShell() {
           <main className="min-w-0 flex-1">
             {!initialized ? (
               <div className="flex h-full items-center justify-center px-6">
-                {error ? (
+                {error && !(compact && activityOpen) ? (
                   <div className="max-w-md rounded-lg border border-line bg-panel p-4 text-sm">
                     <p role="alert" className="flex items-center gap-2 text-rose-300"><NavikLogo label="" />{error}</p>
                     <button
@@ -63,7 +62,7 @@ export function AppShell() {
               </div>
             ) : (
               <>
-                {error ? (
+                {error && !(activityOpen) ? (
                   <div className="absolute top-2 right-3 left-3 z-20 flex items-center gap-3 rounded-md border border-rose-900/70 bg-panel px-3 py-2 text-xs text-rose-200 shadow-lg">
                     <NavikLogo label="" />
                     <p role="alert" className="min-w-0 flex-1">{error}</p>
@@ -76,11 +75,12 @@ export function AppShell() {
                     </button>
                   </div>
                 ) : null}
-                {view === 'chat' ? <ChatView /> : <WorkspaceView />}
+                <WorkspaceView />
               </>
             )}
           </main>
-          {activityOpen ? <ActivityPanel compact={compact} onClose={toggleActivity} /> : null}
+          {activityOpen ? <ActivityPanel compact={compact} onClose={toggleActivity}
+            width={activityWidth} onWidthChange={setActivityWidth} /> : null}
           {compact && activityOpen ? (
             <button
               type="button"

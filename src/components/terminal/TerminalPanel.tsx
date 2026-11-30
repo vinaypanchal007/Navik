@@ -8,6 +8,7 @@ import {
   listTerminalProfiles,
   releaseTerminalDependencySandbox,
   runTerminalFile,
+  sendTerminalInput,
   startTerminalExecution,
   terminalExecution,
   terminalExecutions,
@@ -21,6 +22,8 @@ import {
   type TerminalProfile,
 } from '../../lib/api.ts'
 import { detectedProfile, runtimeEntry } from '../../lib/runtimeEntry.ts'
+import { runtimeProblem } from '../../lib/runtimeProblem.ts'
+import { RunDiagnosis } from './RunDiagnosis.tsx'
 
 const installStages: Record<string, string> = {
   checking_cache: 'checking approved cache',
@@ -32,29 +35,40 @@ export interface TerminalControls {
   runFile: () => void
 }
 
-export function TerminalPanel({ project, controls, onExecution, activePath, savedPaths, unsavedPaths }: {
+function isActiveExecution(execution: TerminalExecution) {
+  return ['pending', 'starting', 'running'].includes(execution.status)
+}
+
+export function TerminalPanel({ project, controls, sessionId, restoreLatest, onSessionChange, selected, otherTerminalBusy, activePath, savedPaths, unsavedPaths, onRuntimeProblem }: {
   project: string
-  controls: Ref<TerminalControls>
-  onExecution: (execution: TerminalExecution | undefined) => void
+  controls?: Ref<TerminalControls>
+  sessionId: number
+  restoreLatest: boolean
+  onSessionChange: (id: number, execution: TerminalExecution | undefined, locked: boolean) => void
+  selected: boolean
+  otherTerminalBusy: boolean
   activePath?: string
   savedPaths: string[]
   unsavedPaths: string[]
+  onRuntimeProblem: (path: string, line: number) => void
 }) {
-  const [override, setOverride] = useState('')
   const [profiles, setProfiles] = useState<TerminalProfile[]>([])
   const [profileError, setProfileError] = useState('')
   const detected = activePath ? detectedProfile(profiles, activePath, savedPaths) : undefined
-  const profile = override ? profiles.find(item => item.id === override)
-    : detected ?? profiles.find(item => item.available) ?? profiles[0]
+  const profile = detected ?? profiles.find(item => item.available) ?? profiles[0]
+  const runtimesAvailable = profiles.some(item => item.available)
   const [command, setCommand] = useState('')
+  const [input, setInput] = useState({ id: '', line: '' })
+  const [sendingInput, setSendingInput] = useState(false)
   const [cleared, setCleared] = useState<{ id: string; length: number }>()
   const [liveOutput, setLiveOutput] = useState<{ id: string; text: string; length: number }>({ id: '', text: '', length: 0 })
   const review = useRef<HTMLDialogElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
   const executionLock = useRef(false)
   const [execution, setExecution] = useState<TerminalExecution>()
+  const [startedId, setStartedId] = useState<string>()
   const [history, setHistory] = useState<TerminalExecution[]>([])
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(restoreLatest)
   const [executionError, setExecutionError] = useState('')
   const [busy, setBusy] = useState(false)
   const [sandboxes, setSandboxes] = useState<Record<string, string>>({})
@@ -76,19 +90,19 @@ export function TerminalPanel({ project, controls, onExecution, activePath, save
   }, [project])
 
   useEffect(() => {
-    if (!project) return
+    if (!project || !restoreLatest) return
     let active = true
     terminalExecutions(project).then(records => {
       if (!active) return
       setHistory(records)
-      setExecution(current => current ?? records[0])
+      setExecution(current => current ?? records.find(isActiveExecution) ?? records[0])
     }).catch(error => {
       if (active) setExecutionError(error.message)
     }).finally(() => {
       if (active) setLoading(false)
     })
     return () => { active = false }
-  }, [project])
+  }, [project, restoreLatest])
 
   const applyingApproval = dependencyApproval?.status === 'applying' ? dependencyApproval.id : null
   useEffect(() => {
@@ -121,11 +135,12 @@ export function TerminalPanel({ project, controls, onExecution, activePath, save
     return () => { active = false; window.clearTimeout(timer) }
   }, [applyingApproval, project])
 
-  const running = history.some(item => ['pending', 'starting', 'running'].includes(item.status))
-    || Boolean(execution && ['pending', 'starting', 'running'].includes(execution.status))
+  const activeExecution = history.find(isActiveExecution)
+    ?? (execution && isActiveExecution(execution) ? execution : undefined)
+  const running = Boolean(activeExecution)
+  const inputExecution = activeExecution?.interactive ? activeExecution : undefined
   const executionId = execution?.id
-  const activeId = history.find(item => ['pending', 'starting', 'running'].includes(item.status))?.id
-  const streamId = activeId ?? (running ? executionId : undefined)
+  const streamId = activeExecution?.id
   useEffect(() => {
     if (!streamId) return
     const stream = new EventSource(`/api/projects/${encodeURIComponent(project)}/terminal/executions/${encodeURIComponent(streamId)}/stream`)
@@ -145,12 +160,12 @@ export function TerminalPanel({ project, controls, onExecution, activePath, save
     return () => stream.close()
   }, [project, streamId])
   useEffect(() => {
-    onExecution(execution)
-  }, [execution, onExecution])
+    onSessionChange(sessionId, execution, loading || busy || running || dependencyBusy || Boolean(applyingApproval))
+  }, [sessionId, execution, loading, busy, running, dependencyBusy, applyingApproval, onSessionChange])
   useEffect(() => {
     const element = viewport.current
     if (element) element.scrollTop = element.scrollHeight
-  }, [execution, liveOutput])
+  }, [execution, liveOutput, selected])
 
   useEffect(() => {
     if (!streamId) return
@@ -163,7 +178,7 @@ export function TerminalPanel({ project, controls, onExecution, activePath, save
         setExecution(current => current?.id === id ? result : current)
         setHistory(items => items.map(item => item.id === id ? result : item))
         setExecutionError('')
-        if (['pending', 'starting', 'running'].includes(result.status)) {
+        if (isActiveExecution(result)) {
           timer = window.setTimeout(() => void poll(id), 1000)
         }
       } catch (error) {
@@ -183,6 +198,7 @@ export function TerminalPanel({ project, controls, onExecution, activePath, save
   }, [project, streamId])
 
   useEffect(() => {
+    if (!selected) return
     let active = true
     Promise.all([listDependencyManagers(project), listDependencyApprovals(project)])
       .then(async ([result, approvals]) => {
@@ -203,7 +219,7 @@ export function TerminalPanel({ project, controls, onExecution, activePath, save
     return () => {
       active = false
     }
-  }, [project])
+  }, [project, selected])
 
   const catalogBusy = !catalog && !dependencyError
   const runtimeManagers = catalog?.managers.filter(item => item.runtime_id === profile?.runtime_id) ?? []
@@ -226,8 +242,9 @@ export function TerminalPanel({ project, controls, onExecution, activePath, save
 
   async function run(start: () => Promise<TerminalExecution>) {
     if (!project || executionLock.current) return
-    if (running || loading) {
-      setExecutionError(running ? 'An execution is already active. Stop it or wait for it to finish.' : 'Execution history is still loading.')
+    if (running || loading || otherTerminalBusy) {
+      setExecutionError(otherTerminalBusy ? 'Another terminal is running or loading. Wait for it or switch back to stop it.'
+        : running ? 'An execution is already active. Stop it or wait for it to finish.' : 'Execution history is still loading.')
       return
     }
     executionLock.current = true
@@ -236,6 +253,7 @@ export function TerminalPanel({ project, controls, onExecution, activePath, save
     setExecutionError('')
     try {
       const result = await start()
+      setStartedId(result.id)
       setExecution(result)
       setHistory(items => [result, ...items].slice(0, 10))
     } catch (error) {
@@ -246,24 +264,47 @@ export function TerminalPanel({ project, controls, onExecution, activePath, save
     }
   }
 
+  function runFile(path: string) {
+    const runtime = detectedProfile(profiles, path, savedPaths)
+    if (!runtime?.available) {
+      setExecutionError(runtime?.reason || profileError || (profiles.length
+        ? 'No available runtime can run this file.' : 'Runtime profiles are still loading.'))
+      return
+    }
+    const entry = runtimeEntry(runtime, path, savedPaths)
+    if (!entry || !savedPaths.includes(entry) || unsavedPaths.includes(path) || unsavedPaths.includes(entry)) {
+      setExecutionError('Open and save a runnable file or project entry before running it.')
+      return
+    }
+    void run(() => runTerminalFile(project, runtime.id, entry, sandboxes[runtime.runtime_id] || undefined))
+  }
+
   useImperativeHandle(controls, () => ({
     runFile() {
-      if (!profile?.available) {
-        setExecutionError(profile?.reason || profileError || 'Runtime profiles are still loading.')
-        return
-      }
-      const entry = activePath && runtimeEntry(profile, activePath, savedPaths)
-      if (!entry) {
-        setExecutionError(`Choose a saved ${profile.label} entry file or select another runtime.`)
-        return
-      }
-      if (!savedPaths.includes(entry) || unsavedPaths.includes(entry)) {
-        setExecutionError('Save the project entry file before running it.')
-        return
-      }
-      void run(() => runTerminalFile(project, profile.id, entry, sandboxes[profile.runtime_id] || undefined))
+      if (activePath) runFile(activePath)
     },
   }))
+
+  function runCommand() {
+    if (!command.trim() && activePath) {
+      runFile(activePath)
+      return
+    }
+    try {
+      const [name, ...args] = parseCommandLine(command)
+      const path = name.replaceAll('\\', '/').replace(/^\.\//, '')
+      if (args.length === 0 && savedPaths.includes(path)) {
+        runFile(path)
+        return
+      }
+      const accepts = (candidate: TerminalProfile) => candidate.available && candidate.executables.includes(name)
+      const runtime = detected && accepts(detected) ? detected : profiles.find(accepts)
+      if (!runtime) throw new Error(`No available runtime supports “${name}”. Enter a saved file path or a supported command.`)
+      void run(() => startTerminalExecution(project, runtime.runtime_id, name, args, sandboxes[runtime.runtime_id]))
+    } catch (error) {
+      setExecutionError(error instanceof Error ? error.message : 'Invalid command.')
+    }
+  }
 
   async function stop() {
     if (!streamId || executionLock.current) return
@@ -281,26 +322,30 @@ export function TerminalPanel({ project, controls, onExecution, activePath, save
     }
   }
 
+  async function writeInput(id: string, line: string) {
+    if (sendingInput) return
+    setSendingInput(true)
+    setExecutionError('')
+    try {
+      await sendTerminalInput(project, id, line)
+      setInput(current => current.id === id && current.line === line ? { id, line: '' } : current)
+    } catch (error) {
+      setExecutionError(error instanceof Error ? error.message : 'Could not send input.')
+    } finally {
+      setSendingInput(false)
+    }
+  }
+
   const streaming = streamId === executionId && liveOutput.id === executionId
   const clearedSelection = Boolean(cleared && cleared.id === executionId)
   const clearOffset = clearedSelection ? Math.max(0, (cleared?.length ?? 0) - (liveOutput.length - liveOutput.text.length)) : 0
   const visibleOutput = streaming ? liveOutput.text.slice(clearOffset) : clearedSelection ? '' : execution?.stdout
+  const problem = runtimeProblem(execution, savedPaths)
   return <section className="flex h-full min-h-0 flex-col bg-canvas text-xs" aria-label="Terminal">
     <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-1.5">
-      <select aria-label="Runtime" value={override} onChange={event => setOverride(event.target.value)}>
-        <option value="">Auto{profile ? ` — ${profile.label}` : ''}</option>
-        {profiles.map(item => <option key={item.id} value={item.id} disabled={!item.available}>
-          {item.label}{item.reason ? ` — ${item.reason}` : ''}
-        </option>)}
-      </select>
       <button type="button" onClick={() => review.current?.showModal()}><PackageCheck size={14} /> Review Dependencies</button>
       <button type="button" disabled={!running || busy} onClick={() => void stop()}><Square size={13} /> Stop execution</button>
       <button type="button" onClick={() => { if (executionId) setCleared({ id: executionId, length: streaming ? liveOutput.length : 0 }) }}><Trash2 size={14} /> Clear terminal</button>
-      {history.length > 0 && <select aria-label="Execution history" value={executionId ?? ''}
-        onChange={event => { setCleared(undefined); setExecution(history.find(item => item.id === event.target.value)) }}>
-        {history.map(item => <option key={item.id} value={item.id}>{item.runtime_id} / {item.status} / {item.id.slice(-6)}</option>)}
-      </select>}
-      <span role="status" className="ml-auto text-muted">{busy ? 'Working?' : running ? 'Executing' : execution?.status ?? (loading ? 'Loading?' : 'Ready')}</span>
     </div>
     <div ref={viewport} className="min-h-0 flex-1 overflow-auto px-3 py-2 font-mono" tabIndex={0} aria-label="Terminal output">
       {execution && (!clearedSelection || visibleOutput) && <>
@@ -313,33 +358,43 @@ export function TerminalPanel({ project, controls, onExecution, activePath, save
           ? 'A running sandbox holds the runtime slot. Review Dependencies lists temporary sandboxes you can release.'
           : execution.error_code.replaceAll('_', ' ')}</p>}
       </>}
+      {execution?.status === 'failed' && Boolean((execution.stderr || execution.stdout).trim()) && (
+        <section hidden={clearedSelection} aria-label="Run failure" className="mt-2 border-t border-line pt-2">
+          {problem && <button type="button" className="mb-1 max-w-full break-all text-left"
+            onClick={() => onRuntimeProblem(problem.path, problem.line)}>{problem.path}:{problem.line}</button>}
+          <RunDiagnosis key={execution.id} project={project} executionId={execution.id}
+            automatic={execution.id === startedId} />
+        </section>
+      )}
       {executionError && <p role="alert" className="text-red-500">{executionError}</p>}
     </div>
     <form className="flex shrink-0 flex-wrap items-center gap-2 border-t border-line p-2"
       onSubmit={event => {
         event.preventDefault()
-        try {
-          const [name, ...args] = parseCommandLine(command)
-          if (!profile?.available || !profile.executables.includes(name)) {
-            throw new Error(profile?.available ? `Use an approved ${profile.label} command, such as ${profile.example}.`
-              : profile?.reason || 'Select an available runtime.')
-          }
-          void run(() => startTerminalExecution(project, profile.runtime_id, name, args, sandboxes[profile.runtime_id]))
-        } catch (error) {
-          setExecutionError(error instanceof Error ? error.message : 'Invalid command.')
-        }
+        if (inputExecution?.status === 'running') {
+          void writeInput(inputExecution.id, input.id === inputExecution.id ? input.line : '')
+        } else if (!running) runCommand()
       }}>
-      <span aria-hidden="true" className="font-mono text-accent">$</span>
-      <input aria-label="Sandbox command" className="min-w-28 flex-1 font-mono" value={command}
-        maxLength={8192} placeholder={profile?.available ? profile.example : 'Select an available runtime'}
-        onChange={event => setCommand(event.target.value)} onKeyDown={event => {
+      <span aria-hidden="true" className="font-mono text-accent">{inputExecution ? '›' : '$'}</span>
+      <input aria-label={inputExecution ? 'Program input' : 'Sandbox command'} className="min-w-28 flex-1 font-mono"
+        value={inputExecution ? (input.id === inputExecution.id ? input.line : '') : command}
+        maxLength={inputExecution ? 1000 : 8192}
+        placeholder={inputExecution ? 'Type program input and press Enter' : 'Enter a command or saved file path'}
+        onChange={event => {
+          if (inputExecution) setInput({ id: inputExecution.id, line: event.target.value })
+          else setCommand(event.target.value)
+        }} onKeyDown={event => {
           if (event.ctrlKey && event.key.toLowerCase() === 'c' && event.currentTarget.selectionStart === event.currentTarget.selectionEnd && running) {
             event.preventDefault()
             void stop()
           }
         }} />
-      <button disabled={!profile?.available || loading || busy || running || !command.trim()} type="submit">Run</button>
-      <p className="w-full text-muted">{profileError || profile?.reason || 'Structured offline sandbox execution. One execution at a time.'}</p>
+      <button disabled={inputExecution ? inputExecution.status !== 'running' || sendingInput
+        : !runtimesAvailable || loading || busy || running || otherTerminalBusy || (!command.trim() && !detected?.available)}
+        type="submit">{inputExecution ? 'Send' : 'Run'}</button>
+      <p className="w-full text-muted">{profileError || (!runtimesAvailable && profile?.reason)
+        || (inputExecution ? 'Input goes to the running Python program.'
+          : otherTerminalBusy ? 'Another terminal is using the sandbox.' : 'Structured offline sandbox execution. One execution at a time.')}</p>
     </form>
     <dialog ref={review} aria-labelledby="dependency-heading" className="m-auto max-h-[85dvh] w-[min(94vw,40rem)] overflow-auto rounded-md border border-line bg-panel p-4 text-ink backdrop:bg-black/55">
       <form method="dialog" className="mb-2 flex justify-end"><button>Close review</button></form>

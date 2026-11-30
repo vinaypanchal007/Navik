@@ -187,6 +187,35 @@ async def test_editor_runtime_profiles(terminal_harness, profile, entry, files, 
     assert await harness.database.sandboxes.count_documents({"status": "removed"}) == 1
 
 
+async def test_python_file_accepts_lines_after_prompt(terminal_harness):
+    harness = terminal_harness
+    project = await create_project(harness, "Interactive Python", {
+        "First/main.py": 'number = int(input("Enter a number: "))\nprint(f"Result: {number * 2}")\n',
+    })
+    payload = TerminalFileExecutionRequest(
+        client_request_id=uuid4(), profile_id="python", path="First/main.py", interactive=True,
+    )
+    record = await harness.service.run_file(harness.user_id, "editor-test", project["id"], payload)
+    assert record["interactive"]
+    output = ""
+    async with asyncio.timeout(30):
+        async for event in harness.service.stream_execution(harness.user_id, project["id"], record["id"]):
+            if event and event.event == "execution_stdout":
+                output += event.data["text"]
+                if "Enter a number:" in output:
+                    break
+        assert "Enter a number:" in output
+        with pytest.raises(HTTPException) as foreign:
+            await harness.service.write_input(harness.user_id, "other-session", project["id"], record["id"], "5")
+        assert foreign.value.status_code == 404
+        await harness.service.write_input(harness.user_id, "editor-test", project["id"], record["id"], "5")
+        await harness.service._contexts[record["id"]].task
+
+    result = await harness.service.get_execution(harness.user_id, project["id"], record["id"])
+    assert result["status"] == "completed"
+    assert "Result: 10" in result["stdout"]
+
+
 async def test_editor_compile_error_and_access_checks(terminal_harness):
     harness = terminal_harness
     project = await create_project(harness, "Broken C", {"main.c": "int main() { invalid C; }"})

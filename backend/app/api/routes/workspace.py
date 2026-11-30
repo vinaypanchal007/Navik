@@ -131,6 +131,8 @@ async def create_file(project_id: str, payload: FileCreateRequest, database: Dat
         return workspace.write_file(payload.path, payload.content)
     except WorkspaceSecurityError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+    except OSError as error:
+        raise HTTPException(status_code=409, detail="The file could not be created at that path.") from error
 
 
 @router.put("/{project_id}/files/content")
@@ -152,6 +154,31 @@ async def create_directory(project_id: str, payload: DirectoryCreateRequest, dat
         return workspace.create_directory(payload.path)
     except WorkspaceSecurityError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+    except OSError as error:
+        raise HTTPException(status_code=409, detail="The folder could not be created at that path.") from error
+
+
+@router.delete("/{project_id}/files/content", status_code=204)
+async def delete_workspace_entry(
+    project_id: str, path: Annotated[str, Query(min_length=1, max_length=1000)],
+    database: DatabaseDependency, current: CurrentUserDependency,
+    directory: bool = False,
+) -> Response:
+    project, workspace = await _workspace(database, project_id, current.id)
+    binding = IndexWorkspace(workspace.root, str(current.id), str(project["id"]))
+    try:
+        binding.check_directory(binding.directory)
+        if directory:
+            workspace.delete_directory(path)
+        else:
+            workspace.delete_file(path)
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail="The workspace item does not exist.") from error
+    except (WorkspaceSecurityError, WorkspaceTextError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except OSError as error:
+        raise HTTPException(status_code=409, detail="The workspace item could not be deleted.") from error
+    return Response(status_code=204)
 
 
 @router.post("/{project_id}/files/search")
@@ -219,17 +246,32 @@ async def approve_edit(approval_id: str, database: DatabaseDependency, current: 
         await repository.resolve(approval_id, "rejected", user_id=current.id)
         raise HTTPException(status_code=404, detail="Project not found.")
     project = await ensure_project_workspace(project_repository, project, current.id)
-    legacy_workspace = WorkspaceService(get_settings(), project["workspace_identifier"])
-    try:
-        legacy_workspace.read_file(approval["relative_path"])
-        workspace = legacy_workspace
-    except WorkspaceSecurityError:
-        workspace = WorkspaceService(
-            get_settings(),
-            project["workspace_identifier"],
-            str(current.id),
-            str(project["id"]),
-        )
+    workspace = WorkspaceService(
+        get_settings(), project["workspace_identifier"], str(current.id), str(project["id"]),
+    )
+    operation = approval["operation"]
+    if operation in {"delete_file", "delete_directory"}:
+        path = approval["relative_path"]
+        directory = operation == "delete_directory"
+
+        def apply_deletion():
+            binding = IndexWorkspace(workspace.root, str(current.id), str(project["id"]))
+            binding.check_directory(binding.directory)
+            fingerprint, _, _ = workspace.deletion_snapshot(path, directory)
+            if fingerprint != approval["expected_hash"]:
+                raise WorkspaceSecurityError("The workspace item changed after the deletion was proposed.")
+            (workspace.delete_directory if directory else workspace.delete_file)(path)
+
+        try:
+            await run_in_threadpool(apply_deletion)
+        except (OSError, WorkspaceSecurityError, WorkspaceTextError) as error:
+            await repository.resolve(approval_id, "conflict", user_id=current.id)
+            detail = str(error) if isinstance(error, WorkspaceSecurityError) else "The workspace item could not be safely deleted."
+            raise HTTPException(409, detail) from error
+        resolved = await repository.resolve(approval_id, "approved", user_id=current.id)
+        if resolved is None:
+            raise HTTPException(500, "The item was deleted, but the approval state could not be saved.")
+        return {"approval": resolved, "deleted": {"path": path, "directory": directory}}
     try:
         result = workspace.edit_file(
             approval["relative_path"],

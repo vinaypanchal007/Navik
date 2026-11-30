@@ -1,4 +1,3 @@
-export type AppView = 'chat' | 'workspace'
 export type AssistantMode = 'chat' | 'agent'
 
 export type ModelId = string

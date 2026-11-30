@@ -2,9 +2,12 @@ import { NavikLogo } from '../ui/NavikLogo.tsx'
 import { useEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { useAppStore } from '../../store/useAppStore.ts'
+import { useThemeStore } from '../../store/useThemeStore.ts'
 import { IconButton } from '../ui/IconButton.tsx'
 
 export function SettingsDialog() {
+  const theme = useThemeStore(state => state.theme)
+  const toggleTheme = useThemeStore(state => state.toggleTheme)
   const open = useAppStore((state) => state.settingsOpen)
   const setSettingsOpen = useAppStore((state) => state.setSettingsOpen)
   const modelId = useAppStore((state) => state.modelId)
@@ -59,7 +62,14 @@ export function SettingsDialog() {
         </div>
 
         <div className="flex flex-col gap-5 px-4 py-4">
-          <SettingRow label="Appearance" value="Dark" />
+          <label className="flex items-center justify-between gap-3 text-sm text-muted">
+            Appearance
+            <select className="rounded-md border border-line bg-raised px-2 py-1 text-ink" value={theme}
+              onChange={event => { if (event.target.value !== theme) toggleTheme() }}>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </label>
           <SettingRow label="Session" value="Local session" />
 
           <fieldset className="min-w-0">

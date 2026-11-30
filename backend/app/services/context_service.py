@@ -107,6 +107,9 @@ async def build_context(
         fixed_messages[0]["content"] += "\n\n" + instructions[0]["content"]
     if memory is not None:
         fixed_messages[0]["content"] += "\n\n" + MEMORY_INSTRUCTIONS
+    if agent_mode and sources:
+        current["content"] = f"{sources.pop(0)['content']}\n\nCurrent user request:\n{current_message}"
+    if memory is not None:
         sources.insert(0, {"role": "user", "content": memory})
     return [fixed_messages[0], *selected, *sources, current], max_tokens
 import json

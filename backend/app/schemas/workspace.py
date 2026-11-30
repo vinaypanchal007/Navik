@@ -18,6 +18,8 @@ class FileCreateRequest(APIModel):
 
 
 class FileSaveRequest(APIModel):
+    model_config = ConfigDict(str_strip_whitespace=False)
+
     path: str = Field(min_length=1, max_length=1000)
     content: str = Field(max_length=1_100_000)
     expected_hash: str = Field(min_length=64, max_length=64)

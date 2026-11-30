@@ -24,6 +24,9 @@ import {
   streamAgent as apiStreamAgent,
   cancelAgent as apiCancelAgent,
   getWorkspaceTree as apiGetWorkspaceTree,
+  createWorkspaceFile,
+  createWorkspaceDirectory,
+  deleteWorkspaceEntry,
   readWorkspaceFile as apiReadWorkspaceFile,
   saveWorkspaceFile as apiSaveWorkspaceFile,
   approveAgentEdit as apiApproveAgentEdit,
@@ -35,7 +38,6 @@ import type { AgentStreamEvent } from '../lib/api.ts'
 import { titleFromContent } from '../lib/format.ts'
 import type {
   AppSettings,
-  AppView,
   ChatMessage,
   CodeCitation,
   Conversation,
@@ -48,7 +50,6 @@ import type {
 } from '../types/index.ts'
 
 interface AppState {
-  view: AppView
   sidebarCollapsed: boolean
   mobileNavOpen: boolean
   activityOpen: boolean
@@ -82,10 +83,12 @@ interface AppState {
   attachments: string[]
   pendingMessage: {
     conversationId: string
+    projectId?: string
     content: string
     attachments: string[]
     requestId: string
   } | null
+  expiredValidation: { conversationId: string; requestId: string; path: string } | null
   activeAgentRunId: string | null
   agentStatus: string
   agentIteration: number
@@ -100,16 +103,18 @@ interface AppState {
     source: 'actual' | 'estimated'
   }
   workspaceTrees: Record<string, TreeItem[]>
-  pendingAgentApprovals: Array<{ approvalId: string; projectId: string; runId: string; path: string; diff: string; expiresAt?: string; validation?: boolean }>
+  pendingAgentApprovals: Array<{ approvalId: string; projectId: string; runId: string; path: string; diff: string; expiresAt?: string; validation?: boolean; proposedContent?: string; expectedHash?: string; deletion?: 'file' | 'folder' }>
   processingApprovalIds: string[]
   refreshWorkspace: (projectId?: string) => Promise<void>
   approveAgentEdit: (approvalId: string) => Promise<void>
   rejectAgentEdit: (approvalId: string) => Promise<void>
   saveFile: (id: string) => Promise<void>
+  createWorkspaceEntry: (path: string, kind: 'file' | 'folder') => Promise<void>
+  deleteEntry: (id: string, kind: 'file' | 'folder') => Promise<void>
+  collapseFolders: () => void
   initialize: () => Promise<void>
   retryInitialize: () => Promise<void>
   clearError: () => void
-  setView: (view: AppView) => void
   toggleSidebar: () => void
   setMobileNavOpen: (open: boolean) => void
   toggleActivity: () => void
@@ -132,7 +137,7 @@ interface AppState {
   createProject: (name: string, description: string) => Promise<boolean>
   renameProject: (id: string, name: string, description: string) => Promise<void>
   deleteProject: (id: string) => Promise<boolean>
-  selectProject: (id: string) => void
+  selectProject: (id: string, loadConversation?: boolean) => void
   selectFile: (id: string, citation?: CodeCitation) => Promise<void>
   citationLocation?: CodeCitation
   closeFile: () => void
@@ -207,6 +212,20 @@ function validModelId(state: AppState, preferred?: string | null): string {
   )
 }
 
+function workspaceConversation(state: AppState, projectId: string): Partial<AppState> {
+  const current = state.conversations.find(chat => chat.id === state.activeConversationId)
+  const next = current?.projectId === (projectId || null) ? current
+    : state.conversations.find(chat => chat.projectId === (projectId || null))
+  return {
+    ...(state.activeConversationId !== (next?.id ?? '') ? {
+      activeConversationId: next?.id ?? '',
+      modelId: validModelId(state, next?.selectedModel),
+      draft: '',
+      attachments: [],
+    } : {}),
+  }
+}
+
 type StoreSetter = (
   partial: Partial<AppState> | ((state: AppState) => Partial<AppState>),
 ) => void
@@ -217,6 +236,8 @@ async function consumeAgentStream(
   get: StoreGetter,
   request: {
     conversationId: string
+    projectId?: string
+    activeFile?: string
     content: string
     requestId: string
     modelId: ModelId
@@ -230,7 +251,23 @@ async function consumeAgentStream(
   let completed = false
   let currentRunId: string | null = null
   let lastSequence = 0
-  set({
+  const now = Date.now()
+  const user: ChatMessage = {
+    id: `user:${request.requestId}`, role: 'user', content: request.content, attachments: request.attachments,
+    requestId: request.requestId, createdAt: new Date(now).toISOString(), status: 'complete',
+  }
+  const assistant: ChatMessage = {
+    id: `agent:${request.requestId}`, role: 'assistant', content: '', attachments: [],
+    requestId: request.requestId, createdAt: new Date(now + 1).toISOString(), status: 'streaming',
+  }
+  set((state) => ({
+    pendingMessage: null,
+    expiredValidation: state.expiredValidation?.conversationId === request.conversationId ? null : state.expiredValidation,
+    conversations: state.conversations.map(conversation => conversation.id === request.conversationId ? {
+      ...conversation,
+      title: conversation.title === 'New chat' ? titleFromContent(request.content, 'New chat') : conversation.title,
+      messages: [...conversation.messages, user, assistant],
+    } : conversation),
     isSending: true,
     generationConversationId: request.conversationId,
     agentStatus: 'Running',
@@ -245,11 +282,10 @@ async function consumeAgentStream(
       requests: 0,
       source: 'estimated',
     },
-    workspaceTrees: {},
     pendingAgentApprovals: [],
     processingApprovalIds: [],
     error: null,
-  })
+  }))
 
   const addActivity = (label: string) =>
     set((state) => ({
@@ -263,6 +299,8 @@ async function consumeAgentStream(
     await apiStreamAgent(
       {
         conversationId: request.conversationId,
+        projectId: request.projectId,
+        activeFile: request.activeFile,
         message: request.content,
         selectedModel: request.modelId,
         requestId: request.requestId,
@@ -281,17 +319,6 @@ async function consumeAgentStream(
         const payload = event.data.data
         if (event.event === 'agent_started') {
           addActivity('Assistant started')
-          set((state) => ({
-            draft: '', attachments: [],
-            conversations: state.conversations.map((conversation) => {
-              if (conversation.id !== request.conversationId) return conversation
-              const exists = conversation.messages.some((m) => m.role === 'user' && m.requestId === request.requestId)
-              const now = new Date().toISOString()
-              const user: ChatMessage = { id: `user:${request.requestId}`, role: 'user', content: request.content, attachments: request.attachments, requestId: request.requestId, createdAt: now, status: 'complete' }
-              const assistant: ChatMessage = { id: `agent:${request.requestId}`, role: 'assistant', content: '', attachments: [], requestId: request.requestId, createdAt: new Date(Date.now() + 1).toISOString(), status: 'streaming' }
-              return { ...conversation, title: conversation.title === 'New chat' ? titleFromContent(request.content, 'New chat') : conversation.title, messages: [...conversation.messages.filter(m => m.id !== assistant.id), ...(exists ? [] : [user]), assistant] }
-            }),
-          }))
         } else if (event.event === 'iteration_started') {
           set({ agentIteration: Number(payload.iteration ?? 0) })
           addActivity(`Preparing iteration ${String(payload.iteration ?? '')}`)
@@ -352,6 +379,9 @@ async function consumeAgentStream(
                 runId,
                 path: String(payload.path),
                 expiresAt: typeof payload.expires_at === 'string' ? payload.expires_at : undefined,
+                proposedContent: typeof payload.proposed_content === 'string' ? payload.proposed_content : undefined,
+                expectedHash: typeof payload.expected_content_hash === 'string' ? payload.expected_content_hash : undefined,
+                deletion: payload.operation === 'delete_directory' ? 'folder' : payload.operation === 'delete_file' ? 'file' : undefined,
                 diff: payload.kind === 'application_validation'
                   ? JSON.stringify({
                     profile: payload.profile,
@@ -368,8 +398,14 @@ async function consumeAgentStream(
           }))
           const action = payload.kind === 'application_validation'
             ? (payload.retest ? 'Retest approval required' : 'Validation approval required')
-            : 'Edit approval required'
+            : payload.operation === 'delete_directory' || payload.operation === 'delete_file'
+              ? 'Deletion approval required' : 'Edit approval required'
           addActivity(`${action}: ${String(payload.path ?? '')}`)
+          const projectId = String(payload.project_id)
+          const path = String(payload.path)
+          const openFile = get().openFileByProject[projectId] || undefined
+          if (typeof payload.proposed_content === 'string' && get().activeProjectId === projectId
+              && openFile !== path && openFile === request.activeFile) void get().selectFile(path)
         } else if (
           event.event === 'approval_granted'
           || event.event === 'approval_rejected'
@@ -377,8 +413,16 @@ async function consumeAgentStream(
         ) {
           const approvalId = String(payload.approval_id ?? '')
           set((state) => ({
+            ...(event.event === 'approval_expired' && payload.kind === 'application_validation' ? {
+              expiredValidation: {
+                conversationId: request.conversationId,
+                requestId: request.requestId,
+                path: String(payload.path ?? ''),
+              },
+            } : {}),
             pendingAgentApprovals: state.pendingAgentApprovals.filter(
-              (approval) => approval.approvalId !== approvalId,
+              (approval) => approval.approvalId !== approvalId
+                || (event.event === 'approval_granted' && state.processingApprovalIds.includes(approvalId)),
             ),
           }))
           addActivity(
@@ -414,7 +458,10 @@ async function consumeAgentStream(
       set({ error: 'Response did not complete. Send a new request after checking the activity panel.' })
     }
   } catch (error) {
-    if (generationController === controller && !controller.signal.aborted) reportError(set, error)
+    if (generationController === controller && !controller.signal.aborted) {
+      set({ agentStatus: 'Failed' })
+      reportError(set, error)
+    }
   } finally {
     if (generationController === controller) {
       generationController = null
@@ -429,7 +476,6 @@ async function consumeAgentStream(
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
-  view: 'chat',
   sidebarCollapsed: false,
   mobileNavOpen: false,
   activityOpen: false,
@@ -465,6 +511,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   draft: '',
   attachments: [],
   pendingMessage: null,
+  expiredValidation: null,
   activeAgentRunId: null,
   agentStatus: 'Idle',
   agentIteration: 0,
@@ -551,6 +598,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         isLoading: false,
         error: null,
       })
+      if (activeProject) void get().refreshWorkspace(activeProject.id)
     } catch (error) {
       if (useAuthStore.getState().user !== owner) return
       reportError(set, error)
@@ -563,7 +611,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     await get().initialize()
   },
   clearError: () => set({ error: null }),
-  setView: (view) => set({ view }),
   toggleSidebar: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
   setMobileNavOpen: (mobileNavOpen) => set({ mobileNavOpen }),
   toggleActivity: () => set((state) => ({ activityOpen: !state.activityOpen })),
@@ -608,21 +655,24 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   createChat: async () => {
     if (get().isCreating) return
+    const projectId = get().activeProjectId
     set({ isCreating: true, error: null })
     try {
       const selectedModel = validModelId(get())
       set({ modelId: selectedModel })
       const chat = await apiCreateConversation({
         selectedModel,
-        projectId: get().activeProjectId || null,
+        projectId: projectId || null,
       })
       set((state) => ({
         conversations: [chat, ...state.conversations],
-        activeConversationId: chat.id,
-        view: 'chat',
-        draft: '',
-        attachments: [],
-        mobileNavOpen: false,
+        ...(state.activeProjectId === projectId ? {
+          activeConversationId: chat.id,
+          activityOpen: true,
+          draft: '',
+          attachments: [],
+          mobileNavOpen: false,
+        } : {}),
       }))
     } catch (error) {
       reportError(set, error)
@@ -632,10 +682,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   selectChat: async (id) => {
+    const projectId = get().conversations.find(chat => chat.id === id)?.projectId
+    if (projectId && projectId !== get().activeProjectId && get().projects.some(project => project.id === projectId)) {
+      get().selectProject(projectId, false)
+    }
     const loadId = ++activeConversationLoad
     set({
       activeConversationId: id,
-      view: 'chat',
+      activityOpen: true,
       draft: '',
       attachments: [],
       mobileNavOpen: false,
@@ -653,7 +707,10 @@ export const useAppStore = create<AppState>((set, get) => ({
                   ...conversation,
                   messages: mergeMessages(
                     conversation.messages,
-                    item.messages.filter((message) => message.status === 'streaming' || message.status === 'incomplete'),
+                    item.messages.filter(message => (
+                      message.status === 'streaming' || message.status === 'incomplete'
+                      || (message.role === 'user' && message.id.startsWith('user:'))
+                    ) && !conversation.messages.some(saved => saved.role === message.role && saved.requestId === message.requestId)),
                   ),
                 }
               : item,
@@ -693,12 +750,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       await apiDeleteConversation(id)
       const remaining = get().conversations.filter((conversation) => conversation.id !== id)
       const deletingActive = get().activeConversationId === id
+      const projectId = get().activeProjectId || null
+      const next = deletingActive ? remaining.find(chat => chat.projectId === projectId) : undefined
       set({
         conversations: remaining,
-        activeConversationId: deletingActive ? (remaining[0]?.id ?? '') : get().activeConversationId,
+        ...(deletingActive ? { activeConversationId: '', draft: '', attachments: [] } : {}),
         error: null,
       })
-      if (deletingActive && remaining[0]) await get().selectChat(remaining[0].id)
+      if (next) await get().selectChat(next.id)
     } catch (error) {
       reportError(set, error)
     }
@@ -706,6 +765,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   sendMessage: async () => {
     if (get().isSending || get().isCreating) return
+    const projectId = get().activeProjectId || undefined
+    const activeFile = projectId ? get().openFileByProject[projectId] || undefined : undefined
     const content = get().draft.trim()
     const attachments = [...get().attachments]
     if (!content) return
@@ -715,29 +776,39 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ error: 'No chat-capable model is currently available. Refresh the model list.' })
       return
     }
-    set({ error: null, modelId: selectedModel, isSending: true })
+    const owner = useAuthStore.getState().user
+    const initialConversationId = get().activeConversationId
+    const requestId = crypto.randomUUID()
+    set({
+      error: null, modelId: selectedModel, isSending: true, draft: '', attachments: [],
+      pendingMessage: { conversationId: initialConversationId, projectId, content, attachments, requestId },
+    })
     try {
       let conversationId = get().activeConversationId
       let conversation = get().conversations.find((item) => item.id === conversationId)
-      if (!conversation) {
+      if (!conversation || (projectId && conversation.projectId !== projectId)) {
         conversation = await apiCreateConversation({
-          selectedModel: get().modelId,
-          projectId: get().activeProjectId || null,
+          selectedModel,
+          projectId: projectId ?? null,
         })
+        if (useAuthStore.getState().user !== owner) return
         conversationId = conversation.id
         set((state) => ({
           conversations: [conversation!, ...state.conversations],
-          activeConversationId: conversationId,
+          ...(state.activeProjectId === (projectId ?? '') && state.activeConversationId === initialConversationId
+            ? { activeConversationId: conversationId } : {}),
         }))
       }
-      const requestId = crypto.randomUUID()
-      set({
-        pendingMessage: { conversationId, content, attachments, requestId },
-      })
-      await consumeAgentStream(set, get, { conversationId, content, attachments, requestId, modelId: validModelId(get()) })
+      await consumeAgentStream(set, get, { conversationId, projectId, activeFile, content, attachments, requestId, modelId: selectedModel })
     } catch (error) {
+      if (useAuthStore.getState().user !== owner) return
       reportError(set, error)
-      set({ isSending: false })
+      set(state => ({
+        isSending: false, pendingMessage: null,
+        ...(state.activeProjectId === (projectId ?? '') && state.activeConversationId === initialConversationId
+          ? { draft: state.draft ? `${content}\n\n${state.draft}` : content,
+              attachments: [...new Set([...attachments, ...state.attachments])] } : {}),
+      }))
     }
   },
 
@@ -748,20 +819,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       (message) => message.role === 'user' && message.requestId === requestId,
     )
     if (!conversation || !userMessage) return
-    set({
-      pendingMessage: {
-        conversationId,
-        content: userMessage.content,
-        attachments: userMessage.attachments,
-        requestId,
-      },
-    })
     const request = {
       conversationId,
+      projectId: conversation.projectId || undefined,
+      activeFile: conversation.projectId ? get().openFileByProject[conversation.projectId] || undefined : undefined,
       content: userMessage.content,
       attachments: userMessage.attachments,
       requestId,
-      modelId: validModelId(get(), conversation.selectedModel),
+      modelId: validModelId(get(), get().activeConversationId === conversationId ? undefined : conversation.selectedModel),
     }
     // Failed agent runs are immutable; a deliberate retry is a new request.
     await consumeAgentStream(set, get, { ...request, requestId: crypto.randomUUID() })
@@ -846,6 +911,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const remaining = get().projects.filter(project => project.id !== id)
     set((state) => ({
       projects: remaining,
+      ...(wasActive ? workspaceConversation(state, remaining[0]?.id ?? '') : {}),
       activeProjectId: wasActive ? (remaining[0]?.id ?? '') : state.activeProjectId,
       activeProjectTemplateId: wasActive ? projectTemplate(remaining[0]) : state.activeProjectTemplateId,
       conversations: state.conversations.map(conversation =>
@@ -864,11 +930,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     return true
   },
 
-  selectProject: (id) => {
+  selectProject: (id, loadConversation = true) => {
+    const previousConversationId = get().activeConversationId
     const project = get().projects.find((item) => item.id === id)
     if (get().isSending && get().activeProjectId !== id) get().stopGeneration()
     set((state) => ({
       activeProjectId: id,
+      ...workspaceConversation(state, id),
       activeProjectTemplateId: projectTemplate(project),
       openFileByProject: {
         ...state.openFileByProject,
@@ -876,10 +944,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           state.openFileByProject[id] ??
           (projectTemplate(project) === 'proj-api' ? 'api-main' : projectTemplate(project) === 'proj-web' ? 'web-app' : null),
       },
-      view: 'workspace',
       mobileNavOpen: false,
       pendingAgentApprovals: [],
     }))
+    const selected = get().activeConversationId
+    if (loadConversation && selected && selected !== previousConversationId) void get().selectChat(selected)
     void get().refreshWorkspace(id)
   },
 
@@ -901,9 +970,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       citationLocation: undefined,
     }))
     try {
-      const read = await apiReadWorkspaceFile(projectId, relativePath, Boolean(citation))
+      const read = await apiReadWorkspaceFile(projectId, relativePath, true)
       if (useAuthStore.getState().user !== owner || !get().projects.some(project => project.id === projectId)) return
-      if (citation && navigation !== activeCitationOpen) return
+      if (navigation !== activeCitationOpen) return
       const extension = relativePath.split('.').pop()?.toLowerCase()
       const languages: Record<string, string> = {
         html: 'html', htm: 'html', css: 'css', js: 'javascript', mjs: 'javascript', cjs: 'javascript',
@@ -916,7 +985,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (citation && get().activeProjectId !== projectId) get().selectProject(projectId)
       set((state) => ({
         ...(citation ? {
-          view: 'workspace',
+          ...workspaceConversation(state, projectId),
+          ...(window.matchMedia('(max-width: 1023px)').matches ? { activityOpen: false } : {}),
           openFileByProject: { ...state.openFileByProject, [projectId]: id },
           citationLocation: { ...citation },
           error: null,
@@ -958,6 +1028,42 @@ export const useAppStore = create<AppState>((set, get) => ({
         ? state.expandedFolderIds.filter((folderId) => folderId !== id)
         : [...state.expandedFolderIds, id],
     })),
+
+  collapseFolders: () => set({ expandedFolderIds: [] }),
+
+  createWorkspaceEntry: async (path, kind) => {
+    const projectId = get().activeProjectId
+    const owner = useAuthStore.getState().user
+    const created = kind === 'file'
+      ? await createWorkspaceFile(projectId, path, '')
+      : await createWorkspaceDirectory(projectId, path)
+    if (useAuthStore.getState().user !== owner || !get().projects.some(project => project.id === projectId)) return
+    await get().refreshWorkspace(projectId)
+    if (useAuthStore.getState().user !== owner || get().activeProjectId !== projectId) return
+    const parts = created.path.split('/')
+    const folders = parts.slice(0, kind === 'file' ? -1 : parts.length)
+      .map((_, index) => parts.slice(0, index + 1).join('/'))
+    set(state => ({ expandedFolderIds: [...new Set([...state.expandedFolderIds, ...folders])] }))
+    if (kind === 'file') await get().selectFile(created.path)
+  },
+
+  deleteEntry: async (id, kind) => {
+    const projectId = get().activeProjectId
+    const owner = useAuthStore.getState().user
+    await deleteWorkspaceEntry(projectId, id, kind)
+    if (useAuthStore.getState().user !== owner || !get().projects.some(project => project.id === projectId)) return
+    const matches = (path: string | null | undefined) =>
+      path === id || (kind === 'folder' && Boolean(path?.startsWith(`${id}/`)))
+    const wasOpen = matches(get().openFileByProject[projectId])
+    if (wasOpen && get().activeProjectId === projectId) ++activeCitationOpen
+    set(state => ({
+      files: state.files.filter(file => file.projectId !== projectId || !matches(file.id)),
+      ...(wasOpen ? { openFileByProject: { ...state.openFileByProject, [projectId]: null } } : {}),
+      ...(state.citationLocation?.project_id === projectId && matches(state.citationLocation.path)
+        ? { citationLocation: undefined } : {}),
+    }))
+    await get().refreshWorkspace(projectId)
+  },
 
   saveFile: async (id) => {
     const projectId = get().activeProjectId
@@ -1020,26 +1126,51 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (get().processingApprovalIds.includes(approvalId)) return
     const approval = get().pendingAgentApprovals.find((item) => item.approvalId === approvalId)
     if (!approval) return
+    const matches = (path: string | null | undefined) =>
+      path === approval.path || (approval.deletion === 'folder' && Boolean(path?.startsWith(`${approval.path}/`)))
+    if (approval.deletion && get().files.some(file => file.projectId === approval.projectId && file.unsaved && matches(file.path))) {
+      set({ error: 'Save or close the affected unsaved files before approving deletion.' })
+      return
+    }
     const owner = useAuthStore.getState().user
     set((state) => ({
       processingApprovalIds: [...state.processingApprovalIds, approvalId],
       error: null,
     }))
     try {
+      let savedHash: string | undefined
       if (approval.validation) {
         await decideAgentValidation(approval.projectId, approvalId, 'approve')
       } else {
-        await apiApproveAgentEdit(approvalId)
+        savedHash = (await apiApproveAgentEdit(approvalId)).file?.content_hash
       }
       if (useAuthStore.getState().user !== owner || !get().projects.some(project => project.id === approval.projectId)) return
       set((state) => ({
         pendingAgentApprovals: state.pendingAgentApprovals.filter((item) => item.approvalId !== approvalId),
+        files: state.files.map(item => item.projectId === approval.projectId && item.path === approval.path
+          && !item.unsaved && item.contentHash === approval.expectedHash && approval.proposedContent !== undefined && savedHash
+          ? { ...item, content: approval.proposedContent, originalContent: approval.proposedContent, contentHash: savedHash }
+          : item),
         agentActivity: [
           ...state.agentActivity,
           { id: crypto.randomUUID(), label: 'Approval granted', time: new Date().toLocaleTimeString() },
         ].slice(-100),
       }))
       if (approval.validation) return
+      if (approval.deletion) {
+        const open = get().openFileByProject[approval.projectId]
+        const hasDraft = get().files.some(file => file.projectId === approval.projectId && file.path === open && file.unsaved)
+        const close = matches(open) && !hasDraft
+        if (close && get().activeProjectId === approval.projectId) ++activeCitationOpen
+        set(state => ({
+          files: state.files.filter(file => file.projectId !== approval.projectId || !matches(file.path) || file.unsaved),
+          ...(close ? { openFileByProject: { ...state.openFileByProject, [approval.projectId]: null } } : {}),
+          ...(state.citationLocation?.project_id === approval.projectId && matches(state.citationLocation.path)
+            ? { citationLocation: undefined } : {}),
+        }))
+        await get().refreshWorkspace(approval.projectId)
+        return
+      }
       await get().refreshWorkspace(approval.projectId)
       const state = get()
       if (

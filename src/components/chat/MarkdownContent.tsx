@@ -31,9 +31,9 @@ hljs.registerLanguage('typescript', typescript)
 hljs.registerLanguage('xml', xml)
 hljs.registerLanguage('yaml', yaml)
 
-export function MarkdownContent({ content }: { content: string }) {
+export function MarkdownContent({ content, muted = false }: { content: string; muted?: boolean }) {
   return (
-    <div className="text-sm leading-relaxed text-ink">
+    <div className={`min-w-0 text-sm leading-relaxed [overflow-wrap:anywhere] ${muted ? 'text-muted' : 'text-ink'}`}>
       <ReactMarkdown components={markdownComponents}>{content}</ReactMarkdown>
     </div>
   )

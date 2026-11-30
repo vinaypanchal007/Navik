@@ -5,6 +5,13 @@ from pydantic import Field, field_validator, model_validator
 from app.schemas.common import APIModel
 
 
+class InlineCompletionRequest(APIModel):
+    language: str = Field(min_length=1, max_length=40)
+    before: str = Field(max_length=2400)
+    after: str = Field(max_length=800)
+    selected_model: str = Field(min_length=1, max_length=200)
+
+
 class ChatRequest(APIModel):
     conversation_id: str = Field(min_length=24, max_length=24)
     message: str = Field(default="", max_length=100_000)

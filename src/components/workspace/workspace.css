@@ -66,3 +66,17 @@
 .monaco-editor .navik-source-highlight {
   background: rgba(99, 102, 241, 0.24);
 }
+.monaco-editor .navik-runtime-error {
+  background-color: rgb(239 68 68 / 18%);
+  border-left: 2px solid #ef4444;
+}
+.monaco-editor .navik-apply-diff {
+  color: var(--color-accent);
+  cursor: pointer;
+  text-align: center;
+  font-weight: 700;
+}
+
+.monaco-editor .navik-apply-diff::before {
+  content: "+";
+}

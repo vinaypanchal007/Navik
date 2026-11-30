@@ -25,6 +25,12 @@ class TerminalFileExecutionRequest(BaseModel):
     profile_id: str = Field(min_length=1, max_length=64)
     path: str = Field(min_length=1, max_length=512)
     sandbox_id: str | None = Field(default=None, pattern=r"^[a-fA-F0-9]{24}$")
+    interactive: bool = False
+
+
+class TerminalInputRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    line: str = Field(max_length=1000, pattern=r"^[^\x00-\x08\x0a-\x1f\x7f]*$")
 
 
 class TerminalExecutionRequest(BaseModel):
@@ -68,6 +74,7 @@ class TerminalExecutionResponse(BaseModel):
     executable: str
     arguments: list[str]
     working_directory: str
+    interactive: bool = False
     sandbox_id: str | None
     status: ExecutionStatus
     exit_code: int | None

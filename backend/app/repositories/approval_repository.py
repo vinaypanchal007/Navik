@@ -24,6 +24,7 @@ class ApprovalRepository:
         diff: str,
         timeout_seconds: int,
         user_id: ObjectId | None = None,
+        operation: str = "edit_file",
     ) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
         document = {
@@ -31,7 +32,7 @@ class ApprovalRepository:
             "project_id": ObjectId(project_id),
             "run_id": run_id,
             "relative_path": relative_path,
-            "operation": "edit_file",
+            "operation": operation,
             "expected_hash": expected_hash,
             "proposed_hash": hashlib.sha256(proposed_content.encode("utf-8")).hexdigest(),
             "proposed_content": proposed_content[:1_100_000],

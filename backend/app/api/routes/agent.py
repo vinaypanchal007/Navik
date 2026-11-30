@@ -201,6 +201,11 @@ async def stream_agent(
                     grounding=grounding,
                     project_memory=project_memory,
                 )
+                if workspace is not None and payload.active_file:
+                    messages[-1]["content"] = (
+                        f"Active workspace editor file (path data): {json.dumps(payload.active_file)}\n\n"
+                        + messages[-1]["content"]
+                    )
 
                 async def wait_for_edit_approval(edit: dict) -> dict:
                     if edit.get("kind") == "application_validation" and validation is not None:
@@ -220,6 +225,7 @@ async def stream_agent(
                             "duration_ms": 0,
                         }
                     approvals = ApprovalRepository(database)
+                    operation = edit.get("operation", "edit_file")
                     approval = await approvals.create(
                         project_id=project_id,
                         run_id=run_id,
@@ -229,6 +235,7 @@ async def stream_agent(
                         diff=edit["diff"],
                         timeout_seconds=settings.workspace_approval_timeout_seconds,
                         user_id=current.id,
+                        operation=operation,
                     )
                     record_event("file_edit_proposed", {
                         "project_id": project_id,
@@ -240,6 +247,9 @@ async def stream_agent(
                         "project_id": project_id,
                         "path": edit["path"],
                         "diff": edit["diff"],
+                        "operation": operation,
+                        **({"proposed_content": edit["proposed_content"]} if operation == "edit_file" else {}),
+                        "expected_content_hash": edit["expected_content_hash"],
                         "expires_at": approval["expires_at"],
                     })
 
@@ -271,13 +281,13 @@ async def stream_agent(
                             "project_id": project_id,
                             "path": edit["path"],
                         })
-                        record_event("file_modified", {
+                        record_event("file_modified" if operation == "edit_file" else "workspace_entry_deleted", {
                             "project_id": project_id,
                             "path": edit["path"],
                         })
                         return {
                             "success": True,
-                            "result": {"status": "approved", "path": edit["path"]},
+                            "result": {"status": "approved", "path": edit["path"], "operation": operation},
                             "duration_ms": 0,
                         }
 

@@ -16,7 +16,7 @@ class ToolExecutor:
     APPROVED_PERMISSIONS = {
         "calculator", "datetime", "task_planner",
         "filesystem.read", "filesystem.list", "filesystem.search",
-        "filesystem.create", "filesystem.edit",
+        "filesystem.create", "filesystem.edit", "filesystem.delete",
         "execution.observe",
     }
 

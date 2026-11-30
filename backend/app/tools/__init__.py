@@ -8,6 +8,7 @@ from app.tools.filesystem_tools import (
     ReadFileArguments,
     WriteFileArguments,
     EditFileArguments,
+    DeleteEntryArguments,
     SearchFilesArguments,
     RelativePathArguments,
     FileInfoArguments,
@@ -15,6 +16,7 @@ from app.tools.filesystem_tools import (
     read_file,
     write_file,
     edit_file,
+    delete_entry,
     search_files,
     create_directory,
     file_info,
@@ -90,6 +92,16 @@ def create_default_registry() -> ToolRegistry:
         function=edit_file,
         permission="execute",
         required_permissions=("filesystem.edit",),
+        side_effect="filesystem",
+        timeout_seconds=10,
+    ))
+    registry.register(ToolDefinition(
+        name="delete_workspace_entry",
+        description="Propose deleting a workspace file or a folder and its contents. Nothing is removed until the user approves.",
+        arguments=DeleteEntryArguments,
+        function=delete_entry,
+        permission="execute",
+        required_permissions=("filesystem.delete",),
         side_effect="filesystem",
         timeout_seconds=10,
     ))

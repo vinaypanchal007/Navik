@@ -136,19 +136,19 @@ async def test_workspace_api_edit_search_path_restrictions_and_persistence(
 
     opened = await api_client.post(
         f"{root}/files/content",
-        json={"path": "src/theme.css"},
+        json={"path": "src/theme.css", "for_editor": True},
     )
     saved = await api_client.put(
         f"{root}/files/content",
         json={
             "path": "src/theme.css",
-            "content": "body { background: #123456; }",
+            "content": "  body { background: #123456; }\n",
             "expected_hash": opened.json()["content_hash"],
         },
     )
     reopened = await api_client.post(
         f"{root}/files/content",
-        json={"path": "src/theme.css"},
+        json={"path": "src/theme.css", "for_editor": True},
     )
     persisted_project = await api_client.get(f"/api/projects/{project_id}")
     traversal = await api_client.post(
@@ -158,11 +158,12 @@ async def test_workspace_api_edit_search_path_restrictions_and_persistence(
 
     assert saved.status_code == 200
     assert reopened.status_code == 200
-    assert reopened.json()["content"] == "body { background: #123456; }"
+    assert reopened.json()["content"] == "  body { background: #123456; }\n"
     assert reopened.json()["content_hash"] == saved.json()["content_hash"]
     assert persisted_project.status_code == 200
     assert persisted_project.json()["id"] == project_id
     assert traversal.status_code == 400
+
     assert traversal.json()["detail"] == "Directory traversal is denied."
 
     info = await api_client.get(f"{root}/workspace")
@@ -181,9 +182,29 @@ async def test_workspace_api_edit_search_path_restrictions_and_persistence(
     assert "Workspace%20persistence.zip" in result.headers["content-disposition"]
     with ZipFile(BytesIO(result.content)) as archive:
         assert set(archive.namelist()) == {"src/theme.css", "src/image.bin"}
-        assert archive.read("src/theme.css") == b"body { background: #123456; }"
+        assert archive.read("src/theme.css") == b"  body { background: #123456; }\n"
         assert archive.read("src/image.bin") == b"\x00\xff"
     assert (directory / ".git" / "config").read_bytes() == b"excluded"
+
+    unsafe_delete = await api_client.delete(f"{root}/files/content", params={"path": "../outside.css"})
+    assert unsafe_delete.status_code == 400
+    deleted = await api_client.delete(f"{root}/files/content", params={"path": "src/theme.css"})
+    assert deleted.status_code == 204
+    assert (await api_client.post(
+        f"{root}/files/content", json={"path": "src/theme.css", "for_editor": True}
+    )).status_code == 404
+    assert (await api_client.post(
+        f"{root}/files/create", json={"path": "src/nested/deeper/file.py", "content": "pass"}
+    )).status_code == 200
+    assert (await api_client.delete(
+        f"{root}/files/content", params={"path": "src", "directory": True}
+    )).status_code == 400
+    assert (directory / "src" / "nested" / "deeper" / "file.py").is_file()
+    assert (await api_client.delete(
+        f"{root}/files/content", params={"path": "src/nested", "directory": True}
+    )).status_code == 204
+    assert not (directory / "src" / "nested").exists()
+    assert (directory / "src" / "image.bin").is_file()
 
     async def other_user():
         return AuthenticatedUser(ObjectId(), "other-session", {})

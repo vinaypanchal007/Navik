@@ -19,13 +19,13 @@ pdb.Pdb(readrc=False).run(code, {"__name__": "__main__", "__file__": script})
 """
 
 
-def run(directory, script, limit):
+def run(directory, arguments, limit):
     os.mkdir(directory, mode=0o700)
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
         channel.bind(directory + "/input")
         child, terminal = pty.fork()
         if child == 0:
-            os.execv(sys.executable, [sys.executable, "-I", "-u", "-c", DEBUGGER, script])
+            os.execv(sys.executable, [sys.executable, *arguments])
         pending = b""
         count = 0
         os.set_blocking(terminal, False)
@@ -49,7 +49,7 @@ def run(directory, script, limit):
                             os.kill(child, 9)
                             return 125
                     if channel in ready:
-                        pending = channel.recv(1024)
+                        pending = channel.recv(4096)
                     if writable:
                         try:
                             pending = pending[os.write(terminal, pending):]
@@ -62,4 +62,6 @@ def run(directory, script, limit):
 
 
 if __name__ == "__main__":
-    sys.exit(run(sys.argv[1], sys.argv[2], int(sys.argv[3])))
+    directory, script, limit, *arguments = sys.argv[1:]
+    child_args = ["-u", *arguments] if arguments else ["-I", "-u", "-c", DEBUGGER, script]
+    sys.exit(run(directory, child_args, int(limit)))

@@ -72,6 +72,24 @@ def event_names(response_text: str) -> list[str]:
 
 
 @pytest.mark.asyncio
+async def test_inline_completion_returns_insertion_and_rejects_oversized_context(api_client: AsyncClient, monkeypatch):
+    class CompletionProvider:
+        async def stream_chat(self, model, messages, max_tokens):
+            assert model == "mock/chat-model"
+            assert '"before": "a = inp"' in messages[-1]["content"]
+            yield "ut()\n"
+            yield "  "
+
+    monkeypatch.setitem(app.dependency_overrides, get_provider, CompletionProvider)
+    payload = {"language": "python", "before": "a = inp", "after": "", "selected_model": "mock/chat-model"}
+    response = await api_client.post("/api/chat/inline-completion", json=payload)
+    assert response.status_code == 200
+    assert response.json() == {"completion": "ut()\n  "}
+    response = await api_client.post("/api/chat/inline-completion", json={**payload, "before": "x" * 2401})
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
 async def test_models_discovery_and_stream_persist_once(api_client: AsyncClient) -> None:
     provider = FakeProvider()
     conversation_id, _ = await chat_setup(api_client, provider)
@@ -420,7 +438,7 @@ def test_agent_system_prompt_describes_scoped_tool_access() -> None:
     assert "schemas and permissions are authoritative" in prompt
     assert "the selected project workspace is the only filesystem scope" in prompt
     assert "never access files outside that workspace" in prompt
-    assert "use registered tools for every actual file read, search, creation, or edit" in prompt
+    assert "use registered tools for additional file reads, searches, creation, or edits" in prompt
     assert "approval workflow confirms user approval" in prompt
     assert "execution observation tools can inspect existing workspace status" in prompt
     assert "the agent cannot execute commands" in prompt

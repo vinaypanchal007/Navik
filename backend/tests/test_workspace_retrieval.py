@@ -45,7 +45,7 @@ async def test_retrieval_is_current_and_scoped_to_project_owner(api_client, monk
     })
     assert saved.status_code == 200
     result = await ask(limit=1)
-    assert result == [{"path": "billing/invoice.py", "start_line": 1, "end_line": 6, "text": changed.strip()}]
+    assert result == [{"path": "billing/invoice.py", "start_line": 1, "end_line": 6, "text": changed}]
 
     workspace = (await api_client.get(f"{project}/workspace")).json()
     folder = Path(workspace["workspace_root"]) / "billing"
@@ -64,6 +64,22 @@ async def test_retrieval_is_current_and_scoped_to_project_owner(api_client, monk
     monkeypatch.setitem(app.dependency_overrides, get_current_user, other_user)
     denied = await api_client.post(f"{project}/workspace/retrieve", json={"query": QUESTION})
     assert denied.status_code == 404
+
+
+def test_named_file_matches_even_when_query_terms_are_absent_from_source(tmp_path):
+    workspace = IndexWorkspace(tmp_path.resolve(), str(ObjectId()), str(ObjectId()))
+    source = "def addition(a, b):\n    return a + b\n\naddition(1)"
+    for directory in ("First", "Another"):
+        folder = workspace.directory / directory
+        folder.mkdir(parents=True)
+        (folder / "main.py").write_bytes(source.encode("utf-8"))
+    (workspace.directory / "notes.txt").write_text("The main.py file needs a fix.", encoding="utf-8")
+
+    by_name = retrieve_workspace(workspace, "the file in first folder main.py needs a fix, solve it", 3, MAX_TEXT_BYTES)
+    assert by_name["results"][0]["path"] == "First/main.py"
+    assert by_name["results"][0]["text"] == source
+    by_path = retrieve_workspace(workspace, "fix First/main.py", 1, MAX_TEXT_BYTES)
+    assert by_path["results"][0]["path"] == "First/main.py"
 
 
 def test_index_ignores_protected_nontext_and_oversized_files(tmp_path):

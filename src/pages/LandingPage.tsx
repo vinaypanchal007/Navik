@@ -48,11 +48,6 @@ const steps = [
   ['Run, debug and improve.', 'Execute supported applications, inspect the results, and iterate on what you find.'],
 ] as const
 
-const roadmap = [
-  'MCP connectivity', 'External tool integrations', 'Advanced codebase intelligence',
-  'Semantic code search', 'Retrieval-augmented generation', 'Persistent agent memory', 'Advanced task planning',
-]
-
 const demoModes = ['Workspace', 'Run & Debug', 'Preview'] as const
 type DemoMode = typeof demoModes[number]
 
@@ -98,8 +93,8 @@ function ProductShowcase() {
               {mode === 'Preview' && <><code><Globe2 size={14} /> Ports · 8000 · Ready</code><code>Atlas · Local application preview</code></>}
             </div>
           </div>
-          <aside className="demo-chat" aria-label="Illustrative Navik conversation">
-            <span className="demo-kicker"><Sparkles size={14} /> Navik chat</span>
+          <aside className="demo-chat" aria-label="Illustrative Activity panel">
+            <span className="demo-kicker"><Sparkles size={14} /> Activity</span>
             <p className="demo-question">Build a small Python server for the Atlas preview.</p>
             <div className="demo-answer"><NavikLogo size={25} label="" /><p>I drafted a local preview server in <code>app.py</code>. Review the proposed changes before applying them.</p></div>
           </aside>
@@ -210,10 +205,6 @@ export function LandingPage({ status }: { status: 'authenticated' | 'unauthentic
             <p>Navik brings AI-assisted coding, project management, execution, and debugging into one workspace. It’s an independent project exploring how coding agents can help developers turn ideas into working applications.</p>
             <p>You stay in control of important actions, from approving proposed edits to deciding what runs in your workspace.</p>
           </div>
-        </section>
-        <section className="landing-width landing-roadmap">
-          <div><h2>What’s next for Navik</h2><p>Upcoming capabilities</p></div>
-          <ul>{roadmap.map(item => <li key={item}>{item}</li>)}</ul>
         </section>
         <section className="landing-width landing-final">
           <NavikLogo size={48} label="" />
