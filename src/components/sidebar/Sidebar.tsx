@@ -96,10 +96,9 @@ export function Sidebar({ compact }: SidebarProps) {
           aria-valuemax={MAX_SIDEBAR_WIDTH}
           aria-valuenow={width}
           tabIndex={0}
-          className="absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize touch-none select-none hover:bg-accent/50 focus-visible:bg-accent/50"
+          className="absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize touch-none select-none outline-none before:pointer-events-none before:absolute before:inset-y-0 before:left-[3px] before:w-px hover:before:bg-accent focus-visible:before:bg-accent"
           onPointerDown={event => {
             if (!event.isPrimary || event.button !== 0) return
-            event.currentTarget.focus()
             event.currentTarget.setPointerCapture(event.pointerId)
             resizeDrag.current = { pointerId: event.pointerId, x: event.clientX, width }
           }}
