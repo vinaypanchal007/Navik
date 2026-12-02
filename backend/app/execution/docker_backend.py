@@ -89,6 +89,13 @@ class DockerExecutionError(DockerBackendError):
     pass
 
 
+def _is_interactive_stream_eof(error: Exception) -> bool:
+    return (
+        isinstance(error, (EOFError, BrokenPipeError, ConnectionAbortedError, ConnectionResetError))
+        or getattr(error, "winerror", None) in {109, 232, 233}
+    )
+
+
 class InteractiveExecStream:
     def __init__(self, stream: Any) -> None:
         self._stream = stream
@@ -497,21 +504,44 @@ class DockerBackend:
             future.cancel()
             return False
 
+        def exec_stopped() -> bool:
+            deadline = time.monotonic() + 1
+            while not cancelled():
+                status = self._get_client().api.exec_inspect(exec_id)
+                if not status.get("Running"):
+                    return True
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.025)
+            return True
+
+        def report_eof(error: Exception | None = None) -> None:
+            if cancelled():
+                return
+            if error is not None and not _is_interactive_stream_eof(error):
+                publish(("error", error))
+                return
+            try:
+                finished = exec_stopped()
+            except Exception as inspect_error:
+                publish(("error", inspect_error))
+                return
+            if not finished:
+                publish(("error", error or DockerExecutionError(
+                    "Interactive output stream closed while the process was still running.",
+                )))
+
         def read_exec() -> None:
             try:
                 while not stopped.is_set():
                     chunk = stream.recv(32768)
-                    if not chunk or not publish(("output", chunk)):
+                    if not chunk:
+                        report_eof()
+                        break
+                    if not publish(("output", chunk)):
                         break
             except Exception as error:
-                if not cancelled():
-                    try:
-                        status = self._get_client().api.exec_inspect(exec_id)
-                    except DockerException:
-                        publish(("error", error))
-                    else:
-                        if status.get("Running"):
-                            publish(("error", error))
+                report_eof(error)
             finally:
                 try:
                     stream.close()

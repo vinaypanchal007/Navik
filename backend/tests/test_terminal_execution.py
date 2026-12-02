@@ -2,13 +2,16 @@ import asyncio
 from uuid import uuid4
 
 import pytest
+from bson import ObjectId
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from app.execution.docker_backend import DockerBackend
+from app.execution.docker_backend import DockerBackend, _is_interactive_stream_eof
 from app.execution.runtime_registry import RuntimeRegistry
 from app.execution.terminal_execution_service import (
     ExecutionBroker,
+    ExecutionContext,
+    TerminalExecutionService,
     _sanitize_arguments,
     _sanitize_output,
     _workspace_directory,
@@ -84,6 +87,46 @@ def test_secret_arguments_are_redacted_and_terminal_controls_removed() -> None:
         "main.py",
     ]
     assert _sanitize_output("\x1b[31mred\x1b[0m\x00\n") == "red\n"
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (EOFError(), True),
+        (BrokenPipeError(), True),
+        (ConnectionResetError(), True),
+        (OSError("unrelated transport error"), False),
+    ],
+)
+def test_interactive_stream_eof_classification(error: Exception, expected: bool) -> None:
+    assert _is_interactive_stream_eof(error) is expected
+
+
+def test_interactive_stream_recognizes_windows_named_pipe_eof() -> None:
+    class EndedPipeError(Exception):
+        winerror = 109
+
+    assert _is_interactive_stream_eof(EndedPipeError())
+
+
+@pytest.mark.asyncio
+async def test_execution_sandbox_cleanup_is_idempotent() -> None:
+    class SandboxManager:
+        removals = 0
+
+        async def remove_sandbox(self, sandbox_id: str, user_id: ObjectId) -> None:
+            self.removals += 1
+
+    service = object.__new__(TerminalExecutionService)
+    service.sandboxes = SandboxManager()
+    context = ExecutionContext(ExecutionBroker(), disposable_sandbox_id="sandbox-id")
+    user_id = ObjectId()
+
+    await service._remove_execution_sandbox("sandbox-id", user_id, context)
+    await service._remove_execution_sandbox("sandbox-id", user_id, context)
+
+    assert service.sandboxes.removals == 1
+    assert context.disposable_sandbox_id is None
 
 
 @pytest.mark.asyncio

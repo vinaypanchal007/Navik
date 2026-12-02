@@ -352,6 +352,118 @@ async def test_python_interactive_calculator(terminal_harness):
     assert "Result: 12" in result["stdout"]
 
 
+async def test_interactive_calculator_completion_is_stable_across_repeated_runs(terminal_harness):
+    harness = terminal_harness
+    project = await create_project(harness, "Repeated Interactive Calculator", {
+        "calculator.py": (
+            'left = float(input("First number: "))\n'
+            'right = float(input("Second number: "))\n'
+            'operator = input("Operator (+, -, *, /): ")\n'
+            'if operator == "+": result = left + right\n'
+            'elif operator == "-": result = left - right\n'
+            'elif operator == "*": result = left * right\n'
+            'elif operator == "/": result = left / right\n'
+            'else: raise ValueError("Unsupported operator")\n'
+            'print(f"Result: {result:g}")\n'
+        ),
+        "failure.py": "raise SystemExit(7)\n",
+    })
+    api = FastAPI()
+    api.include_router(terminal_execution_router, prefix="/api")
+    api.state.terminal_execution_service = harness.service
+
+    async def override_database():
+        return harness.database
+
+    async def override_current_user():
+        return AuthenticatedUser(harness.user_id, "editor-test", {})
+
+    api.dependency_overrides[get_database] = override_database
+    api.dependency_overrides[get_current_user] = override_current_user
+    transport = httpx.ASGITransport(app=api)
+    calculations = [
+        ("+", "8", "5", "13"),
+        ("-", "8", "5", "3"),
+        ("*", "8", "5", "40"),
+        ("/", "8", "5", "1.6"),
+        ("+", "-2", "3", "1"),
+        ("-", "2", "8", "-6"),
+        ("*", "-3", "4", "-12"),
+        ("/", "9", "2", "4.5"),
+        ("+", "0", "5", "5"),
+        ("/", "10", "4", "2.5"),
+    ]
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        for operator, left, right, expected in calculations:
+            response = await client.post(
+                f"/api/projects/{project['id']}/terminal/files/run",
+                json={
+                    "client_request_id": str(uuid4()),
+                    "profile_id": "python",
+                    "path": "calculator.py",
+                    "interactive": True,
+                },
+            )
+            assert response.status_code == 202, response.text
+            record = response.json()
+            events = harness.service.stream_execution(harness.user_id, project["id"], record["id"])
+            output = []
+            try:
+                for prompt, value in (
+                    ("First number: ", left),
+                    ("Second number: ", right),
+                    ("Operator (+, -, *, /): ", operator),
+                ):
+                    await wait_for_prompt(events, output, prompt)
+                    await asyncio.sleep(0.1)
+                    input_response = await client.post(
+                        f"/api/projects/{project['id']}/terminal/executions/{record['id']}/input",
+                        json={"line": value},
+                    )
+                    assert input_response.status_code == 204, input_response.text
+                await harness.service._contexts[record["id"]].task
+                async for event in events:
+                    if event and event.event == "execution_stdout":
+                        output.append(event.data["text"])
+            finally:
+                await events.aclose()
+
+            result_response = await client.get(
+                f"/api/projects/{project['id']}/terminal/executions/{record['id']}",
+            )
+            assert result_response.status_code == 200, result_response.text
+            result = result_response.json()
+            assert result["status"] == "completed", (result["error_code"], result["stdout"], result["stderr"])
+            assert result["exit_code"] == 0
+            assert f"Result: {expected}" in result["stdout"]
+            assert "Debugger PTY operation failed" not in result["stderr"]
+            assert "Docker operation failed" not in result["stderr"]
+
+        failure_response = await client.post(
+            f"/api/projects/{project['id']}/terminal/files/run",
+            json={
+                "client_request_id": str(uuid4()),
+                "profile_id": "python",
+                "path": "failure.py",
+            },
+        )
+        assert failure_response.status_code == 202, failure_response.text
+        failure_record = failure_response.json()
+        await harness.service._contexts[failure_record["id"]].task
+        failed = await client.get(
+            f"/api/projects/{project['id']}/terminal/executions/{failure_record['id']}",
+        )
+        assert failed.status_code == 200, failed.text
+        failure_result = failed.json()
+
+    assert failure_result["status"] == "failed"
+    assert failure_result["exit_code"] == 7
+    assert failure_result["error_code"] == "command_failed"
+    assert "Debugger PTY operation failed" not in failure_result["stderr"]
+    assert "Docker operation failed" not in failure_result["stderr"]
+
+
 async def test_stop_python_program_waiting_for_input(terminal_harness):
     harness = terminal_harness
     project = await create_project(harness, "Stop Waiting Python", {

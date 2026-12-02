@@ -160,6 +160,7 @@ class ExecutionContext:
     dependency_archive: bytes | None = None
     retain_created_sandbox: bool = False
     disposable_sandbox_id: str | None = None
+    cleaned_sandbox_ids: set[str] = field(default_factory=set)
     sandbox_cleanup_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     cancel_requested: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[None] | None = None
@@ -683,6 +684,7 @@ class TerminalExecutionService:
         sandbox_id = payload.sandbox_id
         created_sandbox = False
         process_started = False
+        exit_code: int | None = None
         timeout = record["timeout_seconds"]
         output_task: asyncio.Task[tuple[int | None, bool]] | None = None
         monitor_task: asyncio.Task[int | None] | None = None
@@ -828,12 +830,33 @@ class TerminalExecutionService:
                     )
                     monitor_task = asyncio.create_task(self.docker.wait_exec(exec_id))
                     remaining = max(0, deadline - asyncio.get_running_loop().time())
-                    exit_code = await asyncio.wait_for(asyncio.shield(monitor_task), timeout=remaining)
-                    try:
-                        await asyncio.wait_for(asyncio.shield(output_task), timeout=1)
-                    except TimeoutError:
-                        await self.docker.cleanup_exec_processes(sandbox_record["container_id"])
-                        await asyncio.wait_for(asyncio.shield(output_task), timeout=10)
+                    done, _ = await asyncio.wait(
+                        (output_task, monitor_task),
+                        timeout=remaining,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if not done:
+                        raise TimeoutError
+                    if monitor_task in done:
+                        exit_code = monitor_task.result()
+                    if output_task in done:
+                        await output_task
+                    if monitor_task not in done:
+                        remaining = max(0, deadline - asyncio.get_running_loop().time())
+                        exit_code = await asyncio.wait_for(asyncio.shield(monitor_task), timeout=remaining)
+                    if not output_task.done():
+                        try:
+                            await asyncio.wait_for(asyncio.shield(output_task), timeout=1)
+                        except TimeoutError:
+                            await self.docker.cleanup_exec_processes(sandbox_record["container_id"])
+                            try:
+                                await asyncio.wait_for(asyncio.shield(output_task), timeout=10)
+                            except TimeoutError as error:
+                                raise DockerBackendError(
+                                    "Interactive output did not close after the process exited.",
+                                ) from error
+                        else:
+                            await self.docker.cleanup_exec_processes(sandbox_record["container_id"])
                     else:
                         await self.docker.cleanup_exec_processes(sandbox_record["container_id"])
                     if interactive_step:
@@ -970,7 +993,7 @@ class TerminalExecutionService:
                 return_exceptions=True,
             )
             await self._finish_context(
-                execution_id, user_id, context, "failed", None,
+                execution_id, user_id, context, "failed", exit_code,
                 "docker_operation_failed",
                 bytes(stdout), str(error).encode("utf-8"), truncated,
             )
@@ -991,7 +1014,7 @@ class TerminalExecutionService:
                 return_exceptions=True,
             )
             await self._finish_context(
-                execution_id, user_id, context, "failed", None,
+                execution_id, user_id, context, "failed", exit_code,
                 "dependency_restore_failed" if isinstance(error, DependencyRestoreError)
                 else "workspace_snapshot_failed",
                 bytes(stdout), bytes(stderr), truncated,
@@ -1008,7 +1031,7 @@ class TerminalExecutionService:
                 return_exceptions=True,
             )
             await self._finish_context(
-                execution_id, user_id, context, "failed", None, "internal_execution_error",
+                execution_id, user_id, context, "failed", exit_code, "internal_execution_error",
                 bytes(stdout), bytes(stderr), truncated,
             )
         finally:
@@ -1233,7 +1256,12 @@ class TerminalExecutionService:
             await self.sandboxes.remove_sandbox(sandbox_id, user_id)
             return
         async with context.sandbox_cleanup_lock:
+            if sandbox_id in context.cleaned_sandbox_ids:
+                return
             await self.sandboxes.remove_sandbox(sandbox_id, user_id)
+            context.cleaned_sandbox_ids.add(sandbox_id)
+            if context.disposable_sandbox_id == sandbox_id:
+                context.disposable_sandbox_id = None
 
     async def _cleanup_sandbox(self, sandbox_id: str, user_id: ObjectId, context: ExecutionContext) -> None:
         try:
