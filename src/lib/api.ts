@@ -886,10 +886,18 @@ export function listTerminalProfiles() {
   return request<{ profiles: TerminalProfile[] }>('/api/sandboxes/runtimes')
 }
 
-export function runTerminalFile(projectId: string, profileId: string, path: string, sandboxId?: string) {
+export function runTerminalFile(
+  projectId: string,
+  profileId: string,
+  path: string,
+  sandboxId?: string,
+  interactive = true,
+) {
   return request<TerminalExecution>(`/api/projects/${encodeURIComponent(projectId)}/terminal/files/run`, {
     method: 'POST',
-    body: JSON.stringify({ client_request_id: crypto.randomUUID(), profile_id: profileId, path, sandbox_id: sandboxId, interactive: profileId === 'python' }),
+    body: JSON.stringify({
+      client_request_id: crypto.randomUUID(), profile_id: profileId, path, sandbox_id: sandboxId, interactive,
+    }),
   })
 }
 
@@ -899,12 +907,19 @@ export function releaseTerminalDependencySandbox(projectId: string, sandboxId: s
   })
 }
 
-export function startTerminalExecution(projectId: string, runtime: string, executable: string, args: string[], sandboxId?: string) {
+export function startTerminalExecution(
+  projectId: string,
+  runtime: string,
+  executable: string,
+  args: string[],
+  sandboxId?: string,
+  interactive = false,
+) {
   return request<TerminalExecution>(`/api/projects/${encodeURIComponent(projectId)}/terminal/executions`, {
     method: 'POST',
     body: JSON.stringify({
       client_request_id: crypto.randomUUID(), runtime_id: runtime, executable,
-      arguments: args, ...(sandboxId ? { sandbox_id: sandboxId } : {}),
+      arguments: args, ...(sandboxId ? { sandbox_id: sandboxId } : {}), interactive,
     }),
   })
 }

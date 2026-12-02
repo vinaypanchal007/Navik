@@ -40,6 +40,7 @@ class TerminalExecutionRequest(BaseModel):
     runtime_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9_-]*$")
     executable: str = Field(min_length=1, max_length=256)
     arguments: list[str] = Field(default_factory=list, max_length=64)
+    interactive: bool = False
     working_directory: str = Field(default=".", min_length=1, max_length=256)
     timeout_seconds: int | None = Field(default=None, ge=1, le=120)
     sandbox_id: str | None = Field(default=None, min_length=24, max_length=24, pattern=r"^[a-fA-F0-9]{24}$")

@@ -284,7 +284,7 @@ export function TerminalPanel({ project, controls, sessionId, restoreLatest, onS
       setExecutionError('Open and save a runnable file or project entry before running it.')
       return
     }
-    void run(() => runTerminalFile(project, runtime.id, entry, sandboxes[runtime.runtime_id] || undefined))
+    void run(() => runTerminalFile(project, runtime.id, entry, sandboxes[runtime.runtime_id] || undefined, true))
   }
 
   useImperativeHandle(controls, () => ({
@@ -308,7 +308,7 @@ export function TerminalPanel({ project, controls, sessionId, restoreLatest, onS
       const accepts = (candidate: TerminalProfile) => candidate.available && candidate.executables.includes(name)
       const runtime = detected && accepts(detected) ? detected : profiles.find(accepts)
       if (!runtime) throw new Error(`No available runtime supports “${name}”. Enter a saved file path or a supported command.`)
-      void run(() => startTerminalExecution(project, runtime.runtime_id, name, args, sandboxes[runtime.runtime_id]))
+      void run(() => startTerminalExecution(project, runtime.runtime_id, name, args, sandboxes[runtime.runtime_id], true))
     } catch (error) {
       setExecutionError(error instanceof Error ? error.message : 'Invalid command.')
     }
@@ -406,7 +406,7 @@ export function TerminalPanel({ project, controls, sessionId, restoreLatest, onS
           : activePath ? 'Language: Unsupported · Runtime: — · Status: Unsupported file type'
             : 'Select a source file to detect its runtime.'}</p>
         <p>{profileError || (!runtimesAvailable && profile?.reason)
-          || (inputExecution ? 'Input goes to the running Python program.'
+          || (inputExecution ? 'Input goes to the running program.'
             : otherTerminalBusy ? 'Another terminal is using the sandbox.' : 'Structured offline sandbox execution. One execution at a time.')}</p>
       </div>
     </form>

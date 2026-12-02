@@ -10,12 +10,16 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
 import pytest
 from bson import ObjectId
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from pymongo import AsyncMongoClient
 
+from app.api.routes.terminal_executions import router as terminal_execution_router
+from app.core.auth_dependencies import AuthenticatedUser, get_current_user
 from app.core.config import get_settings
+from app.core.database import get_database
 from app.execution.dependency_management_service import DependencyManagementService
 from app.execution.dependency_manager import DependencyManagerRegistry
 from app.execution.docker_backend import DockerBackend
@@ -187,6 +191,65 @@ async def test_editor_runtime_profiles(terminal_harness, profile, entry, files, 
     assert await harness.database.sandboxes.count_documents({"status": "removed"}) == 1
 
 
+async def test_python_editor_run_matches_manual_terminal_execution(terminal_harness):
+    harness = terminal_harness
+    project = await create_project(harness, "Python Run Comparison", {
+        "hello.py": "print('Hello, Navik!')\n",
+    })
+    api = FastAPI()
+    api.include_router(terminal_execution_router, prefix="/api")
+    api.state.terminal_execution_service = harness.service
+
+    async def override_database():
+        return harness.database
+
+    async def override_current_user():
+        return AuthenticatedUser(harness.user_id, "editor-test", {})
+
+    api.dependency_overrides[get_database] = override_database
+    api.dependency_overrides[get_current_user] = override_current_user
+    transport = httpx.ASGITransport(app=api)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        editor_response = await client.post(
+            f"/api/projects/{project['id']}/terminal/files/run",
+            json={
+                "client_request_id": str(uuid4()),
+                "profile_id": "python",
+                "path": "hello.py",
+                "interactive": True,
+            },
+        )
+        assert editor_response.status_code == 202, editor_response.text
+        editor_record = editor_response.json()
+        assert editor_record["interactive"]
+        await harness.service._contexts[editor_record["id"]].task
+        editor_result = await harness.service.get_execution(
+            harness.user_id, project["id"], editor_record["id"],
+        )
+
+        manual_response = await client.post(
+            f"/api/projects/{project['id']}/terminal/executions",
+            json={
+                "client_request_id": str(uuid4()),
+                "runtime_id": "python",
+                "executable": "python",
+                "arguments": ["hello.py"],
+                "interactive": True,
+            },
+        )
+        assert manual_response.status_code == 202, manual_response.text
+        manual_record = manual_response.json()
+        await harness.service._contexts[manual_record["id"]].task
+        manual_result = await harness.service.get_execution(
+            harness.user_id, project["id"], manual_record["id"],
+        )
+
+    assert editor_result["status"] == manual_result["status"] == "completed"
+    assert editor_result["exit_code"] == manual_result["exit_code"] == 0
+    assert editor_result["stdout"] == manual_result["stdout"]
+    assert editor_result["stderr"] == manual_result["stderr"]
+
+
 async def test_python_file_accepts_lines_after_prompt(terminal_harness):
     harness = terminal_harness
     project = await create_project(harness, "Interactive Python", {
@@ -214,6 +277,136 @@ async def test_python_file_accepts_lines_after_prompt(terminal_harness):
     result = await harness.service.get_execution(harness.user_id, project["id"], record["id"])
     assert result["status"] == "completed"
     assert "Result: 10" in result["stdout"]
+
+
+async def wait_for_prompt(events, output: list[str], prompt: str) -> str:
+    async with asyncio.timeout(30):
+        while prompt not in "".join(output):
+            event = await anext(events)
+            if event and event.event == "execution_stdout":
+                output.append(event.data["text"])
+    return "".join(output)
+
+
+async def run_interactive_editor_file(harness, project: dict, path: str):
+    payload = TerminalFileExecutionRequest(
+        client_request_id=uuid4(), profile_id="python", path=path, interactive=True,
+    )
+    record = await harness.service.run_file(harness.user_id, "editor-test", project["id"], payload)
+    return record, harness.service.stream_execution(harness.user_id, project["id"], record["id"])
+
+
+async def test_python_editor_run_accepts_multiple_input_prompts(terminal_harness):
+    harness = terminal_harness
+    project = await create_project(harness, "Multiple Python Inputs", {
+        "main.py": (
+            'name = input("Name: ")\n'
+            'color = input("Color: ")\n'
+            'print(f"{name} likes {color}")\n'
+        ),
+    })
+    record, events = await run_interactive_editor_file(harness, project, "main.py")
+    output = []
+    try:
+        await wait_for_prompt(events, output, "Name: ")
+        await harness.service.write_input(harness.user_id, "editor-test", project["id"], record["id"], "Navik")
+        await wait_for_prompt(events, output, "Color: ")
+        await harness.service.write_input(harness.user_id, "editor-test", project["id"], record["id"], "blue")
+        await harness.service._contexts[record["id"]].task
+    finally:
+        await events.aclose()
+
+    result = await harness.service.get_execution(harness.user_id, project["id"], record["id"])
+    assert result["status"] == "completed"
+    assert "Navik likes blue" in result["stdout"]
+
+
+async def test_python_interactive_calculator(terminal_harness):
+    harness = terminal_harness
+    project = await create_project(harness, "Interactive Calculator", {
+        "calculator.py": (
+            'left = float(input("First number: "))\n'
+            'operator = input("Operator: ")\n'
+            'right = float(input("Second number: "))\n'
+            'print(f"Result: {left + right:g}")\n'
+        ),
+    })
+    record, events = await run_interactive_editor_file(harness, project, "calculator.py")
+    output = []
+    try:
+        for prompt, value in (
+            ("First number: ", "7"),
+            ("Operator: ", "+"),
+            ("Second number: ", "5"),
+        ):
+            await wait_for_prompt(events, output, prompt)
+            await harness.service.write_input(
+                harness.user_id, "editor-test", project["id"], record["id"], value,
+            )
+        await harness.service._contexts[record["id"]].task
+    finally:
+        await events.aclose()
+
+    result = await harness.service.get_execution(harness.user_id, project["id"], record["id"])
+    assert result["status"] == "completed"
+    assert "Result: 12" in result["stdout"]
+
+
+async def test_stop_python_program_waiting_for_input(terminal_harness):
+    harness = terminal_harness
+    project = await create_project(harness, "Stop Waiting Python", {
+        "main.py": 'value = input("Waiting for input: ")\nprint(value)\n',
+    })
+    record, events = await run_interactive_editor_file(harness, project, "main.py")
+    try:
+        await wait_for_prompt(events, [], "Waiting for input: ")
+        result = await harness.service.cancel_execution(harness.user_id, project["id"], record["id"])
+    finally:
+        await events.aclose()
+
+    assert result["status"] == "cancelled"
+
+
+@pytest.mark.parametrize(("profile", "entry", "source", "prompt", "value", "expected"), [
+    ("java", "Main.java", (
+        'import java.util.Scanner;\n'
+        'class Main { public static void main(String[] args) { '
+        'Scanner scanner = new Scanner(System.in); System.out.print("Number: "); '
+        'System.out.println("Result: " + (scanner.nextInt() * 2)); } }\n'
+    ), "Number: ", "6", "Result: 12"),
+    ("c", "main.c", (
+        '#include <stdio.h>\nint main(void) { int value; printf("Number: "); '
+        'scanf("%d", &value); printf("Result: %d\\n", value * 2); return 0; }\n'
+    ), "Number: ", "6", "Result: 12"),
+    ("cpp", "main.cpp", (
+        '#include <iostream>\nint main() { int value; std::cout << "Number: "; '
+        'std::cin >> value; std::cout << "Result: " << value * 2 << "\\n"; }\n'
+    ), "Number: ", "6", "Result: 12"),
+    ("nodejs", "main.js", (
+        'const readline = require("node:readline"); '
+        'const prompt = readline.createInterface({ input: process.stdin, output: process.stdout }); '
+        'prompt.question("Number: ", value => { console.log(`Result: ${Number(value) * 2}`); prompt.close(); });\n'
+    ), "Number: ", "6", "Result: 12"),
+])
+async def test_interactive_input_across_runtimes(terminal_harness, profile, entry, source, prompt, value, expected):
+    harness = terminal_harness
+    project = await create_project(harness, f"Interactive {profile}", {entry: source})
+    payload = TerminalFileExecutionRequest(
+        client_request_id=uuid4(), profile_id=profile, path=entry, interactive=True,
+    )
+    record = await harness.service.run_file(harness.user_id, "editor-test", project["id"], payload)
+    events = harness.service.stream_execution(harness.user_id, project["id"], record["id"])
+    output = []
+    try:
+        await wait_for_prompt(events, output, prompt)
+        await harness.service.write_input(harness.user_id, "editor-test", project["id"], record["id"], value)
+        await harness.service._contexts[record["id"]].task
+    finally:
+        await events.aclose()
+
+    result = await harness.service.get_execution(harness.user_id, project["id"], record["id"])
+    assert result["status"] == "completed", (result["error_code"], result["stdout"], result["stderr"])
+    assert expected in result["stdout"]
 
 
 async def test_editor_compile_error_and_access_checks(terminal_harness):

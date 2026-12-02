@@ -6,6 +6,7 @@ import logging
 import re
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -86,6 +87,33 @@ class DockerContainerNotFound(DockerBackendError):
 
 class DockerExecutionError(DockerBackendError):
     pass
+
+
+class InteractiveExecStream:
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+        self._write_lock = threading.Lock()
+        self._closed = False
+
+    def recv(self, size: int) -> bytes:
+        return self._stream.recv(size)
+
+    def sendall(self, value: bytes) -> None:
+        with self._write_lock:
+            if self._closed:
+                raise DockerExecutionError("Interactive input stream is closed.")
+            offset = 0
+            while offset < len(value):
+                sent = self._stream.send(value[offset:])
+                if sent <= 0:
+                    raise DockerExecutionError("Interactive input stream closed before all input was sent.")
+                offset += sent
+
+    def close(self) -> None:
+        with self._write_lock:
+            if not self._closed:
+                self._closed = True
+                self._stream.close()
 
 
 class DockerBackend:
@@ -379,6 +407,7 @@ class DockerBackend:
         executable: str,
         arguments: list[str],
         working_directory: str,
+        interactive: bool = False,
     ) -> str:
         from app.execution.runtime_registry import RuntimeRegistry
 
@@ -407,8 +436,8 @@ class DockerBackend:
                     cmd=[executable, *arguments],
                     stdout=True,
                     stderr=True,
-                    stdin=False,
-                    tty=False,
+                    stdin=interactive,
+                    tty=interactive,
                     privileged=False,
                     user=runtime.execution.user,
                     workdir=working_directory,
@@ -426,6 +455,87 @@ class DockerBackend:
                 raise DockerContainerNotFound("Sandbox container no longer exists.") from error
 
         return await self._invoke(create)
+
+    async def start_interactive_exec(self, exec_id: str) -> InteractiveExecStream:
+        stream = await self._invoke(
+            lambda: self._get_client().api.exec_start(exec_id, socket=True, tty=True),
+        )
+        return InteractiveExecStream(stream)
+
+    async def write_exec_input(self, stream: InteractiveExecStream, value: str) -> None:
+        try:
+            await self._invoke(stream.sendall, value.encode("utf-8"))
+        except Exception as error:
+            raise DockerExecutionError("Interactive input stream is unavailable.") from error
+
+    async def close_interactive_exec(self, stream: InteractiveExecStream) -> None:
+        try:
+            await asyncio.to_thread(stream.close)
+        except Exception as error:
+            raise DockerExecutionError("Interactive output stream could not be closed.") from error
+
+    async def stream_interactive_exec(
+        self,
+        exec_id: str,
+        stream: InteractiveExecStream,
+        cancelled: Callable[[], bool],
+    ):
+        loop = asyncio.get_running_loop()
+        events: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue(maxsize=32)
+        stopped = threading.Event()
+
+        def publish(event: tuple) -> bool:
+            future = asyncio.run_coroutine_threadsafe(events.put(event), loop)
+            while not stopped.is_set():
+                try:
+                    future.result(timeout=0.1)
+                    return True
+                except FutureTimeoutError:
+                    continue
+                except Exception:
+                    return False
+            future.cancel()
+            return False
+
+        def read_exec() -> None:
+            try:
+                while not stopped.is_set():
+                    chunk = stream.recv(32768)
+                    if not chunk or not publish(("output", chunk)):
+                        break
+            except Exception as error:
+                if not cancelled():
+                    try:
+                        status = self._get_client().api.exec_inspect(exec_id)
+                    except DockerException:
+                        publish(("error", error))
+                    else:
+                        if status.get("Running"):
+                            publish(("error", error))
+            finally:
+                try:
+                    stream.close()
+                except Exception:
+                    logger.debug("Could not close the completed interactive exec stream.")
+                publish(("end",))
+
+        worker = threading.Thread(target=read_exec, name="devpilot-docker-interactive-exec", daemon=True)
+        worker.start()
+        try:
+            while True:
+                event = await events.get()
+                if event is None:
+                    raise DockerExecutionError("Interactive Docker execution stream ended unexpectedly.")
+                if event[0] == "output":
+                    yield event[1], None
+                elif event[0] == "error":
+                    raise DockerExecutionError("Interactive Docker execution stream failed.") from event[1]
+                elif event[0] == "end":
+                    break
+        finally:
+            stopped.set()
+            await self.close_interactive_exec(stream)
+            await asyncio.to_thread(worker.join, 5)
 
     async def wait_exec(self, exec_id: str) -> int | None:
         while True:
@@ -445,27 +555,6 @@ class DockerBackend:
         )
         await self.start_exec_detached(execution)
         return execution
-
-    async def start_python_pty(self, container_id: str, directory: str, arguments: list[str], limit: int) -> str:
-        execution = await self.create_exec(
-            container_id, runtime_id="python", executable="python", working_directory="/workspace",
-            arguments=["-I", "-c", _PTY_WORKER, directory, "", str(limit), *arguments],
-        )
-        await self.start_exec_detached(execution)
-        return execution
-
-    async def stream_python_pty(self, container_id: str, directory: str, exec_id: str):
-        offset = 0
-        while True:
-            exit_code = await self.exec_exit_code(exec_id)
-            chunk = await self.read_debug_pty(container_id, directory, offset)
-            if chunk:
-                offset += len(chunk)
-                yield chunk, None
-            if exit_code is not None and len(chunk) < 32768:
-                return
-            if not chunk:
-                await asyncio.sleep(0.15)
 
     async def read_debug_pty(self, container_id: str, directory: str, offset: int) -> bytes:
         return await self._debug_pty_request(container_id, _PTY_READ, directory, str(offset))
