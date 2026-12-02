@@ -911,7 +911,49 @@ class TerminalExecutionService:
                 else "execution_setup_failed",
                 bytes(stdout), bytes(stderr), truncated,
             )
-        except (DockerBackendError, RuntimeUnavailable, OSError, ValueError) as error:
+        except RuntimeUnavailable as error:
+            logger.warning(
+                "Terminal execution setup failed (execution_id=%s): %s",
+                execution_id,
+                error,
+                exc_info=error,
+            )
+            if sandbox_id and (created_sandbox or process_started):
+                await self._cleanup_sandbox(sandbox_id, user_id, context)
+            for task in (output_task, monitor_task):
+                if task is not None and not task.done():
+                    task.cancel()
+            await asyncio.gather(
+                *(task for task in (output_task, monitor_task) if task is not None),
+                return_exceptions=True,
+            )
+            await self._finish_context(
+                execution_id, user_id, context, "failed", None,
+                error.code,
+                bytes(stdout), str(error).encode("utf-8"), truncated,
+            )
+        except DockerBackendError as error:
+            logger.warning(
+                "Docker operation failed during terminal execution (execution_id=%s): %s",
+                execution_id,
+                error,
+                exc_info=error,
+            )
+            if sandbox_id and (created_sandbox or process_started):
+                await self._cleanup_sandbox(sandbox_id, user_id, context)
+            for task in (output_task, monitor_task):
+                if task is not None and not task.done():
+                    task.cancel()
+            await asyncio.gather(
+                *(task for task in (output_task, monitor_task) if task is not None),
+                return_exceptions=True,
+            )
+            await self._finish_context(
+                execution_id, user_id, context, "failed", None,
+                "docker_operation_failed",
+                bytes(stdout), str(error).encode("utf-8"), truncated,
+            )
+        except (OSError, ValueError) as error:
             logger.warning(
                 "Terminal execution setup failed (execution_id=%s): %s",
                 execution_id,
@@ -930,7 +972,6 @@ class TerminalExecutionService:
             await self._finish_context(
                 execution_id, user_id, context, "failed", None,
                 "dependency_restore_failed" if isinstance(error, DependencyRestoreError)
-                else "docker_unavailable" if isinstance(error, (DockerBackendError, RuntimeUnavailable))
                 else "workspace_snapshot_failed",
                 bytes(stdout), bytes(stderr), truncated,
             )

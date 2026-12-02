@@ -1,6 +1,14 @@
-from app.execution.runtime_registry import RuntimeDefinition, RuntimeRegistry, RuntimeResources
-from app.schemas.sandbox import SandboxCreateRequest
+import pytest
 from pydantic import ValidationError
+
+from app.execution.docker_backend import DockerImageMissing
+from app.execution.runtime_registry import (
+    RuntimeDefinition,
+    RuntimeRegistry,
+    RuntimeResources,
+    RuntimeUnavailable,
+)
+from app.schemas.sandbox import SandboxCreateRequest
 
 
 def test_registry_contains_only_approved_runtime_images() -> None:
@@ -44,6 +52,37 @@ def test_runtime_detection_prefers_build_tools_and_supports_all_languages() -> N
         assert detected is not None
         assert detected.id == runtime_id
     assert registry.detect_runtime(["README.md"]) is None
+
+
+def test_selected_file_runtime_wins_over_unrelated_build_markers() -> None:
+    registry = RuntimeRegistry(docker=None)
+    paths = ["build.gradle", "src/main.py"]
+
+    assert registry.detect_runtime(paths).id == "python"
+    assert registry.detect_runtime(paths, selected_path="src/main.py").id == "python"
+
+
+def test_java_runtime_uses_the_nearest_build_configuration() -> None:
+    registry = RuntimeRegistry(docker=None)
+    paths = ["pom.xml", "services/api/build.gradle", "services/api/src/Main.java"]
+
+    assert registry.detect_runtime(paths, selected_path="services/api/src/Main.java").id == "gradle"
+
+
+@pytest.mark.asyncio
+async def test_runtime_resolution_distinguishes_a_missing_image_from_docker_access() -> None:
+    class MissingImageDocker:
+        async def inspect_image(self, image: str) -> dict:
+            raise DockerImageMissing(f"Missing image: {image}")
+
+    with pytest.raises(RuntimeUnavailable) as missing:
+        await RuntimeRegistry(MissingImageDocker()).resolve("python")
+    assert missing.value.code == "runtime_image_missing"
+    assert "python:3.12-slim" in str(missing.value)
+
+    with pytest.raises(RuntimeUnavailable) as unavailable:
+        await RuntimeRegistry(None).resolve("python")
+    assert unavailable.value.code == "docker_backend_unavailable"
 
 
 def test_registry_rejects_images_outside_the_approved_mapping() -> None:

@@ -76,6 +76,10 @@ class DockerBackendError(RuntimeError):
     pass
 
 
+class DockerImageMissing(DockerBackendError):
+    pass
+
+
 class DockerContainerNotFound(DockerBackendError):
     pass
 
@@ -143,7 +147,7 @@ class DockerBackend:
             return await self._invoke(inspect)
         except DockerBackendError as error:
             if isinstance(error.__cause__, ImageNotFound):
-                raise DockerBackendError("Docker image is not available locally.") from error
+                raise DockerImageMissing("Docker image is not available locally.") from error
             raise
 
     async def create_container(

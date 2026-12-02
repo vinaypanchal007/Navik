@@ -31,6 +31,14 @@ const installStages: Record<string, string> = {
   installing_offline: 'installing offline',
 }
 
+const executionErrorLabels: Record<string, string> = {
+  docker_unavailable: 'The backend could not access Docker. Check the backend Docker connection.',
+  docker_backend_unavailable: 'The backend could not access Docker. Check the Docker Engine connection.',
+  docker_operation_failed: 'A Docker operation failed while preparing or running the sandbox.',
+  runtime_image_missing: 'The selected runtime image is missing locally.',
+  runtime_unavailable: 'The selected runtime is unavailable.',
+}
+
 export interface TerminalControls {
   runFile: () => void
 }
@@ -356,7 +364,7 @@ export function TerminalPanel({ project, controls, sessionId, restoreLatest, onS
         {execution.output_truncated && <p className="text-muted">Output truncated by the sandbox limit.</p>}
         {execution.error_code && <p className="text-red-500">{execution.error_code === 'sandbox_limit'
           ? 'A running sandbox holds the runtime slot. Review Dependencies lists temporary sandboxes you can release.'
-          : execution.error_code.replaceAll('_', ' ')}</p>}
+          : executionErrorLabels[execution.error_code] ?? execution.error_code.replaceAll('_', ' ')}</p>}
       </>}
       {execution?.status === 'failed' && Boolean((execution.stderr || execution.stdout).trim()) && (
         <section hidden={clearedSelection} aria-label="Run failure" className="mt-2 border-t border-line pt-2">
@@ -392,9 +400,15 @@ export function TerminalPanel({ project, controls, sessionId, restoreLatest, onS
       <button disabled={inputExecution ? inputExecution.status !== 'running' || sendingInput
         : !runtimesAvailable || loading || busy || running || otherTerminalBusy || (!command.trim() && !detected?.available)}
         type="submit">{inputExecution ? 'Send' : 'Run'}</button>
-      <p className="w-full text-muted">{profileError || (!runtimesAvailable && profile?.reason)
-        || (inputExecution ? 'Input goes to the running Python program.'
-          : otherTerminalBusy ? 'Another terminal is using the sandbox.' : 'Structured offline sandbox execution. One execution at a time.')}</p>
+      <div className="w-full space-y-0.5 text-muted">
+        <p>{detected
+          ? `Language: ${detected.label} · Runtime: ${detected.image} · Status: ${detected.available ? 'Ready' : 'Unavailable'}`
+          : activePath ? 'Language: Unsupported · Runtime: — · Status: Unsupported file type'
+            : 'Select a source file to detect its runtime.'}</p>
+        <p>{profileError || (!runtimesAvailable && profile?.reason)
+          || (inputExecution ? 'Input goes to the running Python program.'
+            : otherTerminalBusy ? 'Another terminal is using the sandbox.' : 'Structured offline sandbox execution. One execution at a time.')}</p>
+      </div>
     </form>
     <dialog ref={review} aria-labelledby="dependency-heading" className="m-auto max-h-[85dvh] w-[min(94vw,40rem)] overflow-auto rounded-md border border-line bg-panel p-4 text-ink backdrop:bg-black/55">
       <form method="dialog" className="mb-2 flex justify-end"><button>Close review</button></form>

@@ -6,7 +6,7 @@ from math import isfinite
 from pathlib import PurePosixPath
 from typing import Iterable
 
-from app.execution.docker_backend import DockerBackend, DockerBackendError
+from app.execution.docker_backend import DockerBackend, DockerBackendError, DockerImageMissing
 
 
 @dataclass(frozen=True)
@@ -50,7 +50,9 @@ class ResolvedRuntime:
 
 
 class RuntimeUnavailable(RuntimeError):
-    pass
+    def __init__(self, message: str, code: str = "runtime_unavailable") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -321,36 +323,86 @@ class RuntimeRegistry:
             return "mvn", ["--offline", "--file", entry, "test"], directory, None
         return "gradle", ["--offline", "--no-daemon", "test"], directory, None
 
-    def detect_runtime(self, paths: Iterable[str]) -> RuntimeDefinition | None:
-        path_values = list(paths)
-        names = {PurePosixPath(path.replace("\\", "/")).name.lower() for path in path_values}
-        for marker, runtime_id in self._JAVA_BUILD_MARKERS.items():
-            if marker in names:
-                return self.get_runtime(runtime_id)
-        for runtime in self._runtimes.values():
-            marker_matches = runtime.project_markers.intersection(names) or any(
-                marker.startswith("*.") and any(name.endswith(marker[1:]) for name in names)
-                for marker in runtime.project_markers
+    def detect_runtime(
+        self,
+        paths: Iterable[str],
+        selected_path: str | None = None,
+    ) -> RuntimeDefinition | None:
+        path_values = [PurePosixPath(path.replace("\\", "/")) for path in paths]
+        selected = PurePosixPath(selected_path.replace("\\", "/")) if selected_path else None
+
+        def runtime_for_extension(extension: str) -> RuntimeDefinition | None:
+            return next((
+                runtime for runtime in self._runtimes.values()
+                if runtime.id not in {"maven", "gradle"} and extension in runtime.extensions
+            ), None)
+
+        def java_build_for(source: PurePosixPath) -> RuntimeDefinition | None:
+            candidates = [
+                (len(marker.parent.parts), runtime_id)
+                for marker in path_values
+                for marker_name, runtime_id in self._JAVA_BUILD_MARKERS.items()
+                if marker.name.lower() == marker_name
+                and source.parent.parts[:len(marker.parent.parts)] == marker.parent.parts
+            ]
+            if not candidates:
+                return None
+            return self.get_runtime(max(candidates)[1])
+
+        if selected is None:
+            selected = next(
+                (path for path in path_values if runtime_for_extension(path.suffix.lower())),
+                None,
             )
-            if runtime.id not in {"maven", "gradle"} and marker_matches:
+
+        if selected is not None:
+            name = selected.name.lower()
+            if name in self._JAVA_BUILD_MARKERS:
+                return self.get_runtime(self._JAVA_BUILD_MARKERS[name])
+            runtime = runtime_for_extension(selected.suffix.lower())
+            if runtime is not None:
+                if selected.suffix.lower() == ".java":
+                    return java_build_for(selected) or runtime
                 return runtime
-        extensions = {
-            PurePosixPath(path.replace("\\", "/")).suffix.lower()
-            for path in path_values
-        }
-        for runtime in self._runtimes.values():
-            if runtime.id not in {"maven", "gradle"} and runtime.extensions.intersection(extensions):
-                return runtime
+
+            for candidate in self._runtimes.values():
+                if any(
+                    name.endswith(marker[1:].lower()) if marker.startswith("*") else name == marker.lower()
+                    for marker in candidate.project_markers
+                ):
+                    return candidate
+
+        for path in path_values:
+            name = path.name.lower()
+            if name in self._JAVA_BUILD_MARKERS:
+                return self.get_runtime(self._JAVA_BUILD_MARKERS[name])
+            for runtime in self._runtimes.values():
+                if any(
+                    name.endswith(marker[1:].lower()) if marker.startswith("*") else name == marker.lower()
+                    for marker in runtime.project_markers
+                ):
+                    return runtime
         return None
 
     async def resolve(self, runtime_id: str) -> ResolvedRuntime:
         runtime = self.get_runtime(runtime_id)
         if self.docker is None:
-            raise RuntimeUnavailable("Docker backend is not configured.")
+            raise RuntimeUnavailable(
+                "The backend cannot access Docker because its Docker backend is not configured.",
+                "docker_backend_unavailable",
+            )
         try:
             image = await self.docker.inspect_image(runtime.image)
+        except DockerImageMissing as error:
+            raise RuntimeUnavailable(
+                f"Runtime image is missing locally: {runtime.image}.",
+                "runtime_image_missing",
+            ) from error
         except DockerBackendError as error:
-            raise RuntimeUnavailable(f"Approved runtime image is unavailable: {runtime.id}.") from error
+            raise RuntimeUnavailable(
+                "The backend could not access Docker while checking the selected runtime.",
+                "docker_backend_unavailable",
+            ) from error
 
         image_id = image.get("id", "")
         declared_volumes = set(image.get("volumes") or [])
