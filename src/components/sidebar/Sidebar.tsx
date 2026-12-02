@@ -28,9 +28,13 @@ interface SidebarProps {
 }
 
 const sidebarTabs = ['Projects', 'Chats'] as const
+const MIN_SIDEBAR_WIDTH = 200
+const MAX_SIDEBAR_WIDTH = 400
 
 export function Sidebar({ compact }: SidebarProps) {
   const [tab, setTab] = useState<(typeof sidebarTabs)[number]>('Projects')
+  const [width, setWidth] = useState(272)
+  const resizeDrag = useRef<{ pointerId: number; x: number; width: number } | null>(null)
   const [createProjectOpen, setCreateProjectOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null)
   const deleteTrigger = useRef<HTMLButtonElement>(null)
@@ -66,17 +70,51 @@ export function Sidebar({ compact }: SidebarProps) {
 
   const rail = !compact && collapsed
   const hiddenOffCanvas = compact && !mobileNavOpen
+  const resizable = !compact && !rail
+
+  function resize(nextWidth: number) {
+    setWidth(Math.max(MIN_SIDEBAR_WIDTH, Math.min(nextWidth, MAX_SIDEBAR_WIDTH)))
+  }
 
   return (
     <aside
       className={cn(
         'flex h-full shrink-0 flex-col border-r border-line bg-sidebar transition-transform duration-200 ease-out',
         compact ? 'fixed inset-y-0 left-0 z-40 w-[272px]' : 'relative',
-        rail ? 'w-[68px]' : 'w-[272px]',
+        rail && 'w-[68px]',
         hiddenOffCanvas && '-translate-x-full',
       )}
       aria-label="Primary"
+      style={resizable ? { width } : undefined}
     >
+      {resizable && (
+        <div
+          role="separator"
+          aria-label="Resize Projects and Chats sidebar"
+          aria-orientation="vertical"
+          aria-valuemin={MIN_SIDEBAR_WIDTH}
+          aria-valuemax={MAX_SIDEBAR_WIDTH}
+          aria-valuenow={width}
+          tabIndex={0}
+          className="absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize touch-none select-none hover:bg-accent/50 focus-visible:bg-accent/50"
+          onPointerDown={event => {
+            if (!event.isPrimary || event.button !== 0) return
+            event.currentTarget.focus()
+            event.currentTarget.setPointerCapture(event.pointerId)
+            resizeDrag.current = { pointerId: event.pointerId, x: event.clientX, width }
+          }}
+          onPointerMove={event => {
+            const drag = resizeDrag.current
+            if (drag?.pointerId === event.pointerId) resize(drag.width + event.clientX - drag.x)
+          }}
+          onLostPointerCapture={() => { resizeDrag.current = null }}
+          onKeyDown={event => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+            event.preventDefault()
+            resize(width + (event.key === 'ArrowRight' ? 16 : -16))
+          }}
+        />
+      )}
       <div className={cn('flex h-12 items-center gap-2 border-b border-line', rail ? 'justify-center px-2' : 'px-3')}>
         <AppLink href="/" aria-label="Navik homepage" className="shrink-0 rounded"><NavikLogo variant={rail ? 'icon' : 'wordmark'} size={28} label="" /></AppLink>
         <IconButton
