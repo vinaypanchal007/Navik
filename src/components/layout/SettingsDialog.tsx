@@ -1,5 +1,5 @@
 import { NavikLogo } from '../ui/NavikLogo.tsx'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { X } from 'lucide-react'
 import { useAppStore } from '../../store/useAppStore.ts'
 import { useThemeStore } from '../../store/useThemeStore.ts'
@@ -18,10 +18,6 @@ export function SettingsDialog() {
   const setEditorFontSize = useAppStore((state) => state.setEditorFontSize)
   const enterToSend = useAppStore((state) => state.enterToSend)
   const setEnterToSend = useAppStore((state) => state.setEnterToSend)
-  const workspaceMcpEnabled = useAppStore((state) => state.settings?.preferences.workspace_mcp_enabled)
-  const setWorkspaceMcpEnabled = useAppStore((state) => state.setWorkspaceMcpEnabled)
-  const [savingWorkspaceMcp, setSavingWorkspaceMcp] = useState(false)
-  const [workspaceMcpError, setWorkspaceMcpError] = useState(false)
   const dialogRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -125,45 +121,6 @@ export function SettingsDialog() {
             />
             Enter sends a message
           </label>
-
-          <fieldset className="space-y-2 border-t border-line pt-3">
-            <legend className="sr-only">Workspace MCP connector</legend>
-            <label className="flex items-center justify-between gap-3 text-sm">
-              <span>Workspace MCP</span>
-              <span className="flex items-center gap-2">
-                <span className="text-xs text-muted">
-                  {savingWorkspaceMcp ? 'Saving…' : workspaceMcpEnabled === undefined ? 'Loading…'
-                    : workspaceMcpEnabled ? 'Enabled' : 'Disabled'}
-                </span>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  className="accent-accent-strong"
-                  aria-label="Workspace MCP"
-                  aria-describedby="workspace-mcp-description"
-                  checked={workspaceMcpEnabled === true}
-                  disabled={savingWorkspaceMcp || workspaceMcpEnabled === undefined}
-                  onChange={async (event) => {
-                    const enabled = event.target.checked
-                    setSavingWorkspaceMcp(true)
-                    setWorkspaceMcpError(false)
-                    const saved = await setWorkspaceMcpEnabled(enabled)
-                    setWorkspaceMcpError(!saved)
-                    setSavingWorkspaceMcp(false)
-                  }}
-                />
-              </span>
-            </label>
-            <p id="workspace-mcp-description" className="text-xs text-faint">
-              Applies to the next project-backed Agent run. Supported tools:
-            </p>
-            <ul className="space-y-1 text-xs text-muted">
-              <li><code>workspace_list_files</code></li>
-              <li><code>workspace_read_file</code></li>
-              <li><code>workspace_search_files</code></li>
-            </ul>
-            {workspaceMcpError && <p role="alert" className="text-xs text-rose-200">Workspace MCP preference could not be saved.</p>}
-          </fieldset>
         </div>
       </div>
     </div>
